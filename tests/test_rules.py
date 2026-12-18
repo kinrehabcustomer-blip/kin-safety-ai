@@ -533,3 +533,92 @@ def test_without_rest_zone_same_pose_alerts(rules):
     sim = Sim(RulesEngine("t", "101", zones, rules), DAY, fps=8.0)
     sim.run(60, lambda t: [person(1, (0.75, 0.7), "lying")])
     assert sim.types() != []
+
+
+# ------------------------------------------------------------------ จุดที่โมเดลหาไม่เจอ = (0,0) แต่ conf 0.3–0.5
+
+def _zero(det, *idx):
+    det.keypoints = [(0.0, 0.0, 0.4) if i in idx else k for i, k in enumerate(det.keypoints)]
+    return det
+
+
+def test_missing_hip_reported_at_origin_is_not_averaged():
+    d = _zero(person(1, (0.64, 0.31), "sitting_bed"), 12)
+    (hx, hy), real = d.hip_px(0.3)
+    assert real and abs(hx / 640 - 0.64) < 0.03 and abs(hy / 480 - 0.31) < 0.03
+    both = _zero(person(1, (0.64, 0.31), "sitting_bed"), 11, 12)
+    assert both.hip_px(0.3)[1] is False and both.torso_px(0.3) is None
+
+
+def test_eating_in_bed_with_flickering_hip_is_not_a_fall_or_exit(rules):
+    """เหตุจริง cam05 18 ธ.ค. 2569: นั่งกินข้าวบนเตียง สะโพกข้างหนึ่งหลุดเป็นพัก ๆ → แจ้งล้มซ้ำหลายครั้ง."""
+    _, sim = make(rules)
+    occupy(sim, pose="sitting_bed")
+    for _ in range(10):
+        sim.run(8, lambda t: [person(1, IN_BED, "sitting_bed")])
+        sim.run(8, lambda t: [_zero(person(1, IN_BED, "sitting_bed"), 12)])
+    assert sim.types() == []
+
+
+def test_real_fall_still_detected_when_one_hip_is_missing(rules):
+    _, sim = make(rules)
+    sim.run(3, lambda t: [_zero(person(1, (0.8, 0.6), "standing"), 12)])
+    sim.run(10, lambda t: [_zero(person(1, (0.8, 0.85), "lying"), 12)])
+    assert "FALL" in sim.types()
+
+
+# ------------------------------------------------------------------ ตรวจซ้ำก่อนส่งเสียง
+
+FLOOR = (0.8, 0.85)
+
+
+def test_sure_fall_alerts_without_waiting(rules):
+    _, sim = make(rules)
+    sim.run(3, lambda t: [person(1, (0.8, 0.6), "standing")])
+    t0 = sim.ts
+    sim.run(6, lambda t: [person(1, FLOOR, "lying")])
+    ev = sim.first("FALL")
+    assert ev and ev.ts - t0 < 4 and "rechecked" not in ev.tags and not ev.suppress_alert
+
+
+def test_weak_fall_is_rechecked_then_alerts_if_still_down(rules):
+    eng, sim = make(rules)
+    t0 = sim.ts
+    sim.run(6, lambda t: [person(1, FLOOR, "lying", conf=0.4)])
+    assert sim.types() == [] and eng.risk_summary()[0]["kind"] == "fall_check"
+    sim.run(6, lambda t: [person(1, FLOOR, "lying", conf=0.4)])
+    ev = sim.first("FALL")
+    assert ev and "rechecked" in ev.tags and not ev.suppress_alert
+    assert ev.ts - t0 <= rules.fall.on_floor_seconds + 1
+
+
+def test_weak_fall_that_resolves_is_recorded_silently_and_does_not_mask_real_fall(rules):
+    eng, sim = make(rules)
+    sim.run(5, lambda t: [person(1, FLOOR, "lying", conf=0.4)])
+    sim.run(8, lambda t: [person(1, (0.8, 0.6), "standing", conf=0.4)])
+    assert [(e.type, e.suppress_alert) for e in sim.events] == [("FALL", True)] and "unsure" in sim.events[0].tags
+    assert eng.risk_summary() == []
+    sim.run(6, lambda t: [person(1, FLOOR, "lying")])                     # ล้มจริงภายใน 60 วินาที ต้องไม่ถูกกลืน
+    assert [e.suppress_alert for e in sim.events] == [True, False]
+
+
+def test_person_vanishing_during_recheck_alerts_but_flash_detection_does_not(rules):
+    _, sim = make(rules)
+    sim.run(12, lambda t: [person(1, (0.8, 0.6), "standing", conf=0.4)])
+    sim.run(5, lambda t: [person(1, FLOOR, "lying", conf=0.4)])
+    sim.run(6, lambda t: [])
+    ev = sim.first("FALL")
+    assert ev and "lost_view" in ev.tags and not ev.suppress_alert
+    _, sim = make(rules)
+    sim.run(5, lambda t: [person(2, FLOOR, "lying", conf=0.4)])
+    sim.run(6, lambda t: [])
+    assert [(e.type, e.suppress_alert) for e in sim.events] == [("FALL", True)]
+
+
+def test_full_frame_box_without_body_is_ignored(rules):
+    from yamratri.types import Detection
+
+    ghost = lambda: Detection(5, (3, 2, 638, 478), 0.7, [(0.0, 0.0, 0.4)] * 17, 640, 480)  # noqa: E731
+    _, sim = make(rules)
+    sim.run(60, lambda t: [ghost()])
+    assert sim.types() == []

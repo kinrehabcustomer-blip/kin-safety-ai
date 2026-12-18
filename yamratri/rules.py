@@ -78,6 +78,7 @@ class TrackState:
     lying_since: Optional[float] = None
     lying_last: Optional[float] = None
     not_lying_since: Optional[float] = None
+    fall_check_since: Optional[float] = None   # สงสัยว่าล้มแต่หลักฐานอ่อน → กำลังตรวจซ้ำ
     fallen: Optional[str] = None               # "FALL" / "ON_FLOOR" ขณะยังอยู่บนพื้น
     last_alert: float = 0.0
     criteria: Tuple[bool, bool, bool] = (False, False, False)
@@ -180,6 +181,9 @@ class RulesEngine:
                 since = t.risk_since if t.risk_since is not None else self._now
                 out.append({"track": tid, "kind": t.risk_kind, "bed": t.occupant_of or t.patient_of or "",
                             "seconds": int(max(0.0, self._now - since))})
+            if t.fall_check_since is not None:
+                out.append({"track": tid, "kind": "fall_check", "bed": t.patient_of or "",
+                            "seconds": int(max(0.0, self._now - t.fall_check_since))})
         return out
 
     def track_levels(self, ts: float) -> Dict[int, str]:
@@ -242,6 +246,7 @@ class RulesEngine:
                 if ev:
                     events.append(ev)
 
+        events.extend(self._lost_while_checking(ts, visible))
         events.extend(self._check_not_returned(ts, visible))
         self._expire_tracks(ts)
         return [e for e in events if self._pass_cooldown(e)]
@@ -580,6 +585,10 @@ class RulesEngine:
         on_rest = any(point_in_polygon(t.hip, p) for p in self.zones.rest)     # เอนบนโซฟา/เก้าอี้ ไม่ใช่ล้ม
         floor_ok = on_floor_zone and not in_bed and not on_rest
 
+        # กรอบใหญ่เกือบเท่าทั้งภาพแต่ไม่เห็นไหล่/สะโพก = มีอะไรบังกล้องหรือโมเดลจับผิด ไม่ใช่คนนอนบนพื้น
+        if angle is None and min(det.bbox_w / float(det.frame_w), det.bbox_h / float(det.frame_h)) >= 0.9:
+            suspect = lying = False
+
         # นับเวลาค้างเฉพาะตอนอยู่นอกเตียง/ในพื้นที่ floor (นอนบนเตียงนานๆ ต้องไม่สะสมเวลา)
         gap = float(f.suspect_gap_tolerance_s)
         t.suspect_since, t.suspect_last = self._latch(
@@ -594,16 +603,31 @@ class RulesEngine:
 
         if t.fallen is None:
             etype = None
+            lying_s = ts - t.lying_since if t.lying_since is not None else 0.0
             if t.suspect_since is not None and ts - t.suspect_since >= float(f.fall_confirm_seconds) and floor_ok:
-                etype = "FALL"
-            elif t.lying_since is not None and ts - t.lying_since >= float(f.on_floor_seconds) and floor_ok:
+                # มั่นใจ = เห็นไหล่และสะโพกจริง + โมเดลมั่นใจว่าเป็นคน → แจ้งทันที
+                # ไม่มั่นใจ → ตรวจซ้ำจนครบ on_floor_seconds ถ้ายังอยู่ในท่านั้นก็แจ้ง (ไม่มีทางเงียบไปเฉย ๆ)
+                sure = angle is not None and det.conf >= float(f.get("sure_conf", 0.0))
+                if sure or lying_s >= float(f.on_floor_seconds):
+                    etype = "FALL"
+                elif t.fall_check_since is None:
+                    t.fall_check_since = ts
+                    log.info("[%s] track %s maybe fallen — rechecking (conf=%.2f)", self.camera_id, t.track_id, det.conf)
+            elif lying_s >= float(f.on_floor_seconds) and floor_ok:
                 etype = "ON_FLOOR"
+            checked = t.fall_check_since is not None
+            if etype:
+                t.fall_check_since = None
+            elif checked and t.suspect_since is None and t.lying_since is None:
+                t.fall_check_since = None            # ลุก/เปลี่ยนท่าเองก่อนตรวจซ้ำครบ → บันทึกไว้ให้ตรวจ ไม่ส่งเสียง
+                events.append(self._fall_event("FALL", ts, t, n_crit, others, repeat=False, extra="unsure"))
             if etype:
                 t.fallen = etype
                 t.last_alert = ts
                 t.not_lying_since = None
                 log.info("[%s] %s track %s criteria=%s angle=%s", self.camera_id, etype, t.track_id, t.criteria, angle)
-                events.append(self._fall_event(etype, ts, t, n_crit, others, repeat=False, calm_assist=calm_assist))
+                events.append(self._fall_event(etype, ts, t, n_crit, others, repeat=False, calm_assist=calm_assist,
+                                               extra="rechecked" if checked else ""))
         else:
             # ยังอยู่บนพื้นหรือลุกแล้ว
             if lying:
@@ -622,6 +646,18 @@ class RulesEngine:
                 events.append(self._fall_event(t.fallen, ts, t, n_crit, others, repeat=True, calm_assist=calm_assist))
         return events
 
+    def _lost_while_checking(self, ts: float, visible: List[TrackState]) -> List[Event]:
+        """กำลังตรวจซ้ำแล้วตัวหายจากภาพ: คนที่เห็นมาก่อนหรือเพิ่งตกเร็ว → แจ้ง · กรอบที่โผล่แวบเดียว → บันทึกอย่างเดียว."""
+        events: List[Event] = []
+        for t in self.tracks.values():
+            if t.fall_check_since is None or ts - t.last_seen <= float(self.r.tracking.track_lost_seconds):
+                continue
+            real = t.drop_ts is not None or t.patient_of is not None or t.last_seen - t.first_seen >= 10.0
+            t.fall_check_since = None
+            events.append(self._fall_event("FALL", ts, t, sum(t.criteria), self._others_present(t, visible),
+                                           repeat=False, extra="lost_view" if real else "unsure"))
+        return events
+
     @staticmethod
     def _latch(ts: float, cond: bool, since: Optional[float], last: Optional[float], gap: float):
         if cond:
@@ -631,9 +667,10 @@ class RulesEngine:
         return None, None
 
     def _fall_event(
-        self, etype: str, ts: float, t: TrackState, n_crit: int, others: bool, repeat: bool, calm_assist: bool = False
+        self, etype: str, ts: float, t: TrackState, n_crit: int, others: bool, repeat: bool, calm_assist: bool = False,
+        extra: str = "",
     ) -> Event:
-        tags = []
+        tags = [extra] if extra else []
         if repeat:
             tags.append("repeat")
         if calm_assist:
@@ -659,7 +696,7 @@ class RulesEngine:
             type=etype, ts=ts, camera_id=self.camera_id, room_name=self.room_name,
             bed_id=t.patient_of or self._nearest_bed(t.hip), confidence=round(conf, 3), tags=tags,
             track_id=t.track_id, bbox=t.det.bbox if t.det else None, repeat=repeat,
-            suppress_alert=calm_assist,
+            suppress_alert=calm_assist or extra == "unsure",
         )
 
     def _nearest_bed(self, p: Point) -> Optional[str]:
@@ -676,6 +713,8 @@ class RulesEngine:
             return True
         # ไม่กลับเตียง: นับแยกเตียง — แจ้งครั้งเดียวต่อการลุก ถ้าถูกกลืนเพราะเตียงข้าง ๆ จะไม่แจ้งอีกเลย
         key = "%s:%s" % (e.type, e.bed_id) if e.type == "NOT_RETURNED" else e.type
+        if "unsure" in e.tags:
+            key += ":unsure"                 # เหตุที่ไม่ส่งเสียงต้องไม่ไปกลืนการล้มจริงที่ตามมา
         last = self._last_emit.get(key)
         if last is not None and e.ts - last < float(self.r.alert.cooldown_seconds):
             log.info("[%s] %s suppressed by cooldown", self.camera_id, e.type)

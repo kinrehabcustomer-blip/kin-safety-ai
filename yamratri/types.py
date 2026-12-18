@@ -50,7 +50,11 @@ class Detection:
         if not self.keypoints or idx >= len(self.keypoints):
             return None
         x, y, c = self.keypoints[idx]
-        return (float(x), float(y)) if c >= min_conf else None
+        # Ultralytics คืนจุดที่ conf < 0.5 เป็นพิกัด (0,0) แต่คง conf เดิมไว้ → ค่า 0.3–0.5 ผ่านเกณฑ์ทั้งที่ไม่มีตำแหน่ง
+        # ถ้านับเป็นจุดจริง สะโพก/ไหล่จะถูกเฉลี่ยกับมุมซ้ายบนของภาพ (คนนั่งกลายเป็น "ล้ม")
+        if c < min_conf or (x < 1.0 and y < 1.0):
+            return None
+        return float(x), float(y)
 
     def _pair_mid(self, a: int, b: int, min_conf: float) -> Optional[Point]:
         pa, pb = self.kp(a, min_conf), self.kp(b, min_conf)
@@ -114,6 +118,9 @@ TAG_TH = {
     "others_present": "มีคนอื่นอยู่ในห้อง (อาจกำลังช่วย)",
     "assisted": "มีผู้ช่วยอยู่ด้วย",
     "repeat": "แจ้งซ้ำ",
+    "unsure": "ไม่มั่นใจ · หายเองก่อนตรวจซ้ำครบ (ไม่ส่งเสียง)",
+    "rechecked": "ตรวจซ้ำแล้วยังอยู่ในท่าล้ม",
+    "lost_view": "สงสัยว่าล้มแล้วมองไม่เห็นตัว",
     "torso_angle": "ลำตัวเอียง",
     "hip_drop": "ตกลงเร็ว",
     "aspect": "นอนราบ",

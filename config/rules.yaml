@@ -25,6 +25,8 @@ fall:
   min_criteria: 2               # ต้องเข้าอย่างน้อยกี่ข้อใน 3 ข้อ → FALL_SUSPECT
   fall_confirm_seconds: 3       # FALL_SUSPECT ค้างเท่านี้ + อยู่นอกเตียง → FALL_CONFIRMED
   suspect_gap_tolerance_s: 1.0  # ยอมให้ตรวจไม่เข้าเกณฑ์สั้นๆ ไม่เกินนี้ (กัน keypoint กระพริบ)
+  sure_conf: 0.5                # มั่นใจ = เห็นไหล่+สะโพก และโมเดลมั่นใจว่าเป็นคน ≥ ค่านี้ → แจ้งทันที
+                                # ไม่ถึง → ตรวจซ้ำจนครบ on_floor_seconds ก่อนส่งเสียง (0 = ปิดการตรวจซ้ำ)
   on_floor_seconds: 10          # นอนในพื้นที่ floor ต่อเนื่องเท่านี้ → ON_FLOOR
   recover_seconds: 5            # ไม่อยู่ในท่านอนต่อเนื่องเท่านี้ → ถือว่าลุกขึ้นแล้ว (หยุดส่งซ้ำ)
 
