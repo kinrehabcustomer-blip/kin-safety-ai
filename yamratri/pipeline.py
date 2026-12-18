@@ -19,7 +19,7 @@ from .db import EventDB
 from .overlay import annotate
 from .recorder import Recorder
 from .rules import RulesEngine
-from .skeleton_view import encode_jpeg, render_message, render_skeleton
+from .skeleton_view import encode_jpeg, fit_width, render_message, render_skeleton
 from .types import Detection, Event
 
 log = logging.getLogger(__name__)
@@ -136,8 +136,10 @@ class CameraPipeline:
             frame = self._preview
         return encode_jpeg(frame, quality) if frame is not None else None
 
-    def preview_jpeg(self, quality: int = 70, real: bool = False) -> Optional[bytes]:
-        """ค่าเริ่มต้น = โหมดเส้นแกน · ``real=True`` (ต้องผ่านการปลดล็อกที่ dashboard) = ภาพจริง + overlay."""
+    def preview_jpeg(self, quality: int = 70, real: bool = False, width: int = 0) -> Optional[bytes]:
+        """ค่าเริ่มต้น = โหมดเส้นแกน · ``real=True`` (ต้องผ่านการปลดล็อกที่ dashboard) = ภาพจริง + overlay.
+
+        ``width`` > 0 → ย่อภาพให้กว้างไม่เกินค่านี้ (หน้าเรียลไทม์ใช้ภาพเล็ก เปิดดูผ่านเน็ตช้าได้)."""
         with self._preview_lock:
             skel, frame = self._preview_skel, self._preview
         if real:
@@ -148,7 +150,7 @@ class CameraPipeline:
             img = skel
         if img is None:
             return None
-        return encode_jpeg(img, quality)
+        return encode_jpeg(fit_width(img, width), quality)
 
     # ---------------------------------------------------------- events
     def handle_event(self, e: Event, snapshot: Optional[np.ndarray], skel_snapshot: Optional[np.ndarray] = None) -> None:

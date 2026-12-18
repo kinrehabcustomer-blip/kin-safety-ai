@@ -97,3 +97,17 @@ def test_joint_at_origin_is_treated_as_missing():
     body = img[70:-30]                                   # ตัดแถบข้อความด้านบน/ล่างออก
     ys, xs = np.where(np.all(body == np.array(COLORS["urgent"], np.uint8), axis=-1))
     assert len(xs) > 0 and xs.min() > 100              # ไม่มีเส้นลากไปมุมซ้ายบน
+
+
+def test_preview_width_shrinks_but_keeps_mode():
+    import cv2
+
+    frame = np.full((1080, 1920, 3), 200, np.uint8)
+    pipe = CameraPipeline("cam01", "101", ZONES, load_rules(), _Est([]))
+    assert pipe.preview_jpeg(real=True, width=640) is None        # ยังไม่มีเฟรม
+    pipe.step(FramePacket(frame=frame, ts=1_800_000_000.0, seq=1))
+    dec = lambda b: cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_COLOR)  # noqa: E731
+    small, real = dec(pipe.preview_jpeg(width=640)), dec(pipe.preview_jpeg(real=True, width=640))
+    assert small.shape == real.shape == (360, 640, 3)
+    assert small.mean() < 20 and real.mean() > 150
+    assert dec(pipe.preview_jpeg(width=4000)).shape == (1080, 1920, 3)   # ไม่ขยายภาพ

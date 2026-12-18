@@ -21,7 +21,7 @@ class Status:
              "backend": "tensorrt-fp16", "beds": {"1": "OCCUPIED"}, "people": 1},
             {"camera_id": "cam02", "room_name": "102", "online": False, "note": "disabled"}]}
 
-    def preview(self, cid, real=False):
+    def preview(self, cid, real=False, width=0):
         if cid != "cam01":
             return None
         return b"\xff\xd8REAL" if real else b"\xff\xd8SKEL"
@@ -278,3 +278,17 @@ def test_zone_suggest_endpoint(tmp_path, monkeypatch):
     client = TestClient(create_app(EventDB(tmp_path / "e.db"), tmp_path, Status(), *AUTH))
     assert client.get("/zones/cam01/suggest", auth=AUTH).json()["polygons"][0][2] == [0.4, 0.5]
     assert client.get("/zones/cam02/suggest", auth=AUTH).json() == {"polygons": []}
+
+
+def test_preview_width_is_clamped_and_never_bypasses_unlock(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(Status, "preview", lambda self, cid, real=False, width=0: seen.append((real, width)) or b"x")
+    client, _ = _unlock_client(tmp_path, monkeypatch)
+    r = client.get("/preview/cam01.jpg?w=640", auth=AUTH)
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-store" and "x-render-ms" in r.headers
+    client.get("/preview/cam01.jpg?w=1", auth=AUTH)
+    client.get("/preview/cam01.jpg?w=99999", auth=AUTH)
+    client.get("/preview/cam01.jpg", auth=AUTH)
+    assert seen == [(False, 640), (False, 160), (False, 1920), (False, 0)]
+    assert client.get("/preview/cam01.jpg?real=1&w=640", auth=AUTH).status_code == 403
+    assert len(seen) == 4                                  # ยังไม่ปลดล็อก → ไม่แตะภาพจริงเลย

@@ -44,7 +44,7 @@ def _skel_rel(rel: Optional[str]) -> Optional[str]:
 class StatusProvider(Protocol):
     def snapshot(self) -> Dict[str, Any]: ...
 
-    def preview(self, camera_id: str, real: bool = False) -> Optional[bytes]: ...
+    def preview(self, camera_id: str, real: bool = False, width: int = 0) -> Optional[bytes]: ...
 
 
 class FileStatus:
@@ -62,7 +62,7 @@ class FileStatus:
             data["stale"] = True
         return data
 
-    def preview(self, camera_id: str, real: bool = False) -> Optional[bytes]:
+    def preview(self, camera_id: str, real: bool = False, width: int = 0) -> Optional[bytes]:
         return None
 
 
@@ -166,6 +166,7 @@ def create_app(
         ctx.setdefault("real_enabled", bool(real_passcode))
         ctx.setdefault("real_on", real_ok(request))
         ctx.setdefault("real_left_min", int(real_left(request) // 60) + 1 if real_ok(request) else 0)
+        ctx.setdefault("real_left_s", int(real_left(request)) if real_ok(request) else 0)
         ctx.setdefault("unlock_err", request.query_params.get("unlock") or "")
         try:
             return templates.TemplateResponse(request, name, ctx)
@@ -297,13 +298,16 @@ def create_app(
         return render(request, "live.html", cams=sorted(cams))
 
     @app.get("/preview/{camera_id}.jpg")
-    def preview(request: Request, camera_id: str, real: int = 0, _u: str = Depends(auth)):
+    def preview(request: Request, camera_id: str, real: int = 0, w: int = 0, _u: str = Depends(auth)):
         if real and not real_ok(request):
             raise HTTPException(403, "ภาพจริงต้องปลดล็อกด้วยรหัสก่อน")
-        jpg = status.preview(camera_id, real=bool(real))
+        t0 = time.perf_counter()
+        jpg = status.preview(camera_id, real=bool(real), width=max(160, min(1920, w)) if w > 0 else 0)
         if jpg is None:
             raise HTTPException(404, "no preview")
-        return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+        # X-Render-Ms: เวลาที่เครื่องใช้เตรียมภาพ — หน้าเรียลไทม์ใช้แยกว่าช้าที่เครื่องหรือช้าที่เครือข่าย
+        return Response(jpg, media_type="image/jpeg", headers={
+            "Cache-Control": "no-store", "X-Render-Ms": "%.0f" % ((time.perf_counter() - t0) * 1000)})
 
     @app.get("/events", response_class=HTMLResponse)
     def events(

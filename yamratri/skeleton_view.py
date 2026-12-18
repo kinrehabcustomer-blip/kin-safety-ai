@@ -174,6 +174,14 @@ def render_message(w: int, h: int, text: str, ts: Optional[float] = None) -> np.
     return _draw_texts(img, items)
 
 
+def fit_width(img: np.ndarray, width: int) -> np.ndarray:
+    """ย่อภาพตามสัดส่วนให้กว้างไม่เกิน ``width`` (0 = ขนาดเดิม · ไม่ขยายภาพ)."""
+    h, w = img.shape[:2]
+    if width <= 0 or w <= width:
+        return img
+    return cv2.resize(img, (width, max(1, round(h * width / w))), interpolation=cv2.INTER_AREA)
+
+
 def encode_jpeg(img: np.ndarray, quality: int = 70) -> Optional[bytes]:
     ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
     return buf.tobytes() if ok else None
