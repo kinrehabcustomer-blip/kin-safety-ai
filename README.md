@@ -161,9 +161,9 @@ threshold ทุกตัวอยู่ในไฟล์นี้ เมื่
 Dashboard: `http://<IP Jetson>:8080` มีหน้าสถานะกล้อง (ภาพสดพร้อม skeleton), หน้ารายการเหตุการณ์ (ภาพ + คลิป + ปุ่ม **แจ้งถูก/แจ้งผิด**) และหน้าสรุปพร้อมดาวน์โหลด CSV
 
 ### LINE Messaging API (สำหรับ live)
-1. สร้าง Messaging API channel ใน LINE Developers Console → ออก Channel access token (long-lived)
-2. เชิญบอทเข้ากลุ่มพยาบาลเวร → หา Group ID จาก webhook event `source.groupId` (ต้องตั้ง webhook ชั่วคราว 1 ครั้ง)
-3. ใส่ทั้ง 2 ค่าใน `.env` แล้วตั้ง `MODE=live`
+1. สร้าง LINE Official Account ใหม่สำหรับระบบนี้ → เปิด Messaging API ใน LINE Official Account Manager → ออก Channel access token (long-lived) ใน LINE Developers Console
+2. บน Jetson รัน `.venv/bin/python tools/line_setup.py` → วาง token เลือกผู้รับ (คนเดียวหรือกลุ่ม) ส่งข้อความทดสอบ แล้วเลือกว่าจะเปิด live หรือยัง (ตัวช่วยหา Group ID และแก้ `.env` ให้)
+3. ดูสถานะและโควตา: `tools/line_setup.py --check` · หยุดส่ง LINE ทันที: `tools/line_setup.py --off`
 
 ข้อความที่ส่งมีรูปแบบ `[CRITICAL] ล้ม · ห้อง 101 · เตียง 1 · 02:14:33` ตามด้วยลิงก์ไปหน้า event **ระบบไม่ส่งรูปภาพออกนอกเครือข่าย**
 
