@@ -1,0 +1,13 @@
+<!doctype html><html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ยามราตรี (YamRatri) — ตัวอย่างโหมดเส้นแกน</title>
+<style>body{font-family:'Noto Sans Thai',system-ui,sans-serif;background:#0d1117;color:#e6edf3;margin:0;padding:24px;max-width:1100px;margin:auto}
+h1{margin:0 0 4px}.sub{color:#9aa4af;margin-bottom:18px}.note{background:#1c2430;border-left:4px solid #ffc107;padding:10px 14px;border-radius:6px;margin:14px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}figure{margin:0;background:#000;border:1px solid #2a3340;border-radius:8px;overflow:hidden}
+figure img{width:100%;display:block}figcaption{padding:8px 10px;font-size:.92em;color:#c9d1d9}</style></head><body>
+<h1>🛡 ยามราตรี (YamRatri)</h1>
+<div class="sub">ระบบกล้องเฝ้าระวังผู้สูงอายุกลางคืน ประมวลผลบนอุปกรณ์ในอาคาร (NVIDIA Jetson) — ตัวอย่างหน้าจอ "โหมดเส้นแกนร่างกาย"</div>
+<div class="note"><b>ภาพทั้งหมดในหน้านี้เป็นคนจำลอง ไม่ใช่ข้อมูลจริง</b> · หน้าจอแจ้งเตือนไม่แสดงภาพจริง (ไม่เห็นใบหน้า ผิวหนัง เสื้อผ้า หรือห้อง) แสดงเฉพาะเส้นแกนร่างกายและกรอบเตียงบนพื้นดำ ·
+กล้อง/เครื่องบันทึกยังบันทึกวิดีโอตามปกติ และการดูภาพจริงต้องใช้รหัสของผู้มีสิทธิ์ (หมดอายุใน 5 นาที)</div>
+<div class="grid"><figure><img src="demo/normal.jpg" alt="ปกติ"><figcaption><b>ปกติ</b><br>ผู้ป่วยนอนบนเตียง — สีฟ้า</figcaption></figure><figure><img src="demo/watch.jpg" alt="เฝ้าระวัง"><figcaption><b>เฝ้าระวัง</b><br>ลุกนั่งบนเตียง — สีเหลือง</figcaption></figure><figure><img src="demo/warn.jpg" alt="เตือน"><figcaption><b>เตือน</b><br>ขาพ้นขอบเตียง / กำลังปีนออก — สีส้ม (กล่อง "เสี่ยงตกเตียง")</figcaption></figure><figure><img src="demo/urgent.jpg" alt="เตือนด่วน"><figcaption><b>เตือนด่วน</b><br>นอนอยู่บนพื้น / ล้ม — สีแดง</figcaption></figure><figure><img src="demo/assist.jpg" alt="ผู้ดูแลช่วยพยุง"><figcaption><b>ผู้ดูแลช่วยพยุง</b><br>ผู้ดูแล (สีเทา) อยู่ใกล้ผู้ป่วย — ไม่นับเป็นการตกเตียง</figcaption></figure><figure><img src="demo/nobody.jpg" alt="มองไม่เห็นคน"><figcaption><b>มองไม่เห็นคน</b><br>ไม่เจอคน — ขึ้นว่า "มองไม่เห็นคน" ไม่ขึ้นว่า "ปกติ"</figcaption></figure></div>
+<div class="note">สี: ฟ้า = ปกติ · เหลือง = เฝ้าระวัง · ส้ม = เตือน · แดง = เตือนด่วน · เทา = คนนอกเตียง (เช่น ผู้ดูแล)</div>
+</body></html>
