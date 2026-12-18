@@ -1,0 +1,7 @@
+# cam08 = NVR CH8 · กะพิกัดจากภาพกลางวัน 15/12/2026 (ปรับด้วย tools/draw_zones.py ได้)
+camera_id: cam08
+beds:
+  - bed_id: "1"
+    polygon: [[0.3, 0.42], [0.54, 0.4], [0.56, 0.9], [0.31, 0.92]]
+floor: []
+door: []

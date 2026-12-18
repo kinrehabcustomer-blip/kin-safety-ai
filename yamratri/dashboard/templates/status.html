@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}สถานะ · ยามราตรี{% endblock %}
+{% block head %}<meta http-equiv="refresh" content="5">{% endblock %}
+{% block content %}
+{% if active %}
+<div id="alarm" style="background:#c62828;color:#fff;padding:14px 16px;border-radius:8px;margin-bottom:14px;font-size:1.15em">
+  <strong>🚨 มีเหตุการณ์ฉุกเฉินที่ยังไม่มีคนยืนยัน ({{ active|length }})</strong>
+  {% for e in active %}
+  <div style="margin-top:8px">
+    <a style="color:#fff;text-decoration:underline" href="/events/{{ e.id }}">
+      {{ e.ts|ts }} · {{ TYPE_TH.get(e.type, e.type) }} · ห้อง {{ e.room_name }}{% if e.bed_id %} · เตียง {{ e.bed_id }}{% endif %}</a>
+    {% for t in e.tags if t in ('from_bed', 'from_door', 'others_present') %}<span class="tag">{{ TAG_TH.get(t, t) }}</span>{% endfor %}
+  </div>
+  {% endfor %}
+  <div style="margin-top:8px;font-size:.85em">กดเข้าไปดูคลิป แล้วกด "แจ้งถูก/แจ้งผิด" แถบนี้จะหายไป</div>
+</div>
+<script>
+  // เสียงเตือน (เบราว์เซอร์จะยอมให้มีเสียงหลังจากผู้ใช้คลิกหน้านี้อย่างน้อย 1 ครั้ง)
+  (function () {
+    try {
+      var ctx = new (window.AudioContext || window.webkitAudioContext)();
+      [0, 0.35, 0.7].forEach(function (t) {
+        var o = ctx.createOscillator(), g = ctx.createGain();
+        o.frequency.value = 880; o.connect(g); g.connect(ctx.destination);
+        g.gain.value = 0.25; o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.22);
+      });
+    } catch (e) {}
+  })();
+</script>
+{% endif %}
+<h1>สถานะกล้อง</h1>
+{% if snap.note %}<div class="warnbox">{{ snap.note }}</div>{% endif %}
+{% if snap.stale %}<div class="warnbox">ข้อมูลสถานะไม่อัปเดตเกิน 30 วินาที — โปรแกรมหลักอาจหยุดทำงาน</div>{% endif %}
+<p class="muted">อัปเดต {{ snap.updated|ts }} · หน้านี้รีเฟรชเองทุก 5 วินาที</p>
+
+<div class="grid">
+{% for c in snap.cameras %}
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <strong><span class="dot {{ 'on' if c.online else 'off' }}"></span>ห้อง {{ c.room_name }}</strong>
+      <span class="muted">{{ c.camera_id }}</span>
+    </div>
+    {% if c.online %}
+      <img class="full" style="margin-top:8px" src="/preview/{{ c.camera_id }}.jpg?t={{ now|int }}{{ '&real=1' if real_on else '' }}" alt="" onerror="this.style.display='none'">
+    {% endif %}
+    <table style="margin-top:8px">
+      <tr><th>สถานะ</th><td>{{ 'ออนไลน์' if c.online else 'ออฟไลน์' }}{% if c.note %} · {{ c.note }}{% endif %}
+        {% if not c.online and c.offline_seconds %} ({{ (c.offline_seconds/60)|round(1) }} นาที){% endif %}</td></tr>
+      <tr><th>fps ประมวลผล</th><td class="num">{{ c.fps if c.fps is not none else '-' }}</td></tr>
+      {% if c.infer_ms is defined %}<tr><th>inference</th><td class="num">{{ c.infer_ms }} ms · {{ c.backend }}</td></tr>{% endif %}
+      {% if c.backend_decode %}<tr><th>decode</th><td>{{ c.backend_decode }}</td></tr>{% endif %}
+      <tr><th>เตียง</th><td>
+        {% for bid, st in (c.beds or {}).items() %}
+          เตียง {{ bid }}: <strong>{{ 'มีคนนอน' if st == 'OCCUPIED' else 'ว่าง' }}</strong><br>
+        {% else %}<span class="muted">ยังไม่ได้วาด zone เตียง</span>{% endfor %}
+      </td></tr>
+      {% if c.people is defined %}<tr><th>คนในภาพ</th><td class="num">{{ c.people }}</td></tr>{% endif %}
+    </table>
+  </div>
+{% else %}
+  <div class="card">ยังไม่มีกล้องทำงาน — ตรวจ config/cameras.yaml และ .env</div>
+{% endfor %}
+</div>
+
+<h2>🚨 เหตุการณ์ล้มล่าสุด (CRITICAL)</h2>
+<p class="muted">แสดงเฉพาะ "ล้ม" และ "นอนอยู่บนพื้น" 10 รายการล่าสุด · สถานะเตียงดูได้ในการ์ดกล้องด้านบน</p>
+{% include "_event_rows.html" with context %}
+<p><a class="btn" href="/events?type=FALL">ดูบันทึกการล้มทั้งหมด</a>
+   <a class="btn" href="/events">ดูทุกเหตุการณ์ (รวมระบบ/ลุกจากเตียง)</a></p>
+{% endblock %}

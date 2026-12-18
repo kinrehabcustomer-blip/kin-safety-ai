@@ -1,0 +1,636 @@
+"""Rules engine — state machine ต่อเตียง / ต่อคน (track) ตาม REQUIREMENTS ข้อ 4.4.
+
+ไม่พึ่ง GPU/โมเดล: รับ ``Detection`` (pixel + keypoints + track_id) และเวลา ``ts`` (epoch วินาที)
+จึงทดสอบด้วย keypoint สังเคราะห์ได้ทั้งหมด
+
+การตีความสเปกที่ใช้ (ปรับได้ใน config/rules.yaml):
+- "ออกนอกเตียง" = สะโพกออกห่างขอบเตียงเกิน ``bed_edge_margin`` (hysteresis กันสะโพกสั่นที่ขอบ /
+  นั่งขอบเตียง)
+- track ใหม่ที่เกิดติดขอบเตียง (≤ margin) ขณะเตียง OCCUPIED และไม่ได้มาจาก door และขณะนั้น
+  ไม่มีใครอยู่บนเตียงนั้นให้เห็น → ถือเป็น "คนจากเตียง" แล้วใช้เกณฑ์ออกนอกเตียง ≥ bed_exit_seconds
+  เหมือน track เดิม (กันกรณีนั่งขอบเตียงแล้วนอนกลับ)
+- track ที่หายไประหว่างกำลังออกจากเตียง ยังนับเวลาต่อจากตำแหน่งสุดท้าย (คนเดินออกนอกกล้อง)
+  เว้นแต่มีคนกลับเข้าไปอยู่ในเตียงนั้น
+"""
+from __future__ import annotations
+
+import logging
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime, time as dtime
+from typing import Callable, Deque, Dict, List, Optional, Tuple
+
+from .config import Bed, Section, Zones, parse_hhmm
+from .geometry import point_in_polygon, signed_distance, torso_angle_from_vertical
+from .types import (
+    KP_L_ANKLE, KP_L_KNEE, KP_R_ANKLE, KP_R_KNEE, Detection, Event,
+)
+
+log = logging.getLogger(__name__)
+
+Point = Tuple[float, float]
+
+
+def iou(a: Tuple[float, float, float, float], b: Tuple[float, float, float, float]) -> float:
+    ix1, iy1 = max(a[0], b[0]), max(a[1], b[1])
+    ix2, iy2 = min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    if inter <= 0:
+        return 0.0
+    ua = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / ua if ua > 0 else 0.0
+
+
+def in_time_window(ts: float, start: str, end: str) -> bool:
+    """ts (local time) อยู่ในช่วง start–end หรือไม่ · รองรับข้ามเที่ยงคืน (20:00–06:00)."""
+    t = datetime.fromtimestamp(ts).time()
+    s, e = dtime(*parse_hhmm(start)), dtime(*parse_hhmm(end))
+    if s == e:
+        return True
+    if s < e:
+        return s <= t < e
+    return t >= s or t < e
+
+
+# ---------------------------------------------------------------- state
+
+@dataclass
+class TrackState:
+    track_id: int
+    first_seen: float
+    last_seen: float
+    born_hip: Point
+    from_door: bool = False
+    occupant_of: Optional[str] = None          # bed_id ที่ track นี้ "เคยอยู่"
+    patient_of: Optional[str] = None           # เตียงที่ track นี้เคยครอง (ไม่ล้างตอนลุก — ใช้บอกว่า "ผู้ป่วยเตียงไหน" ตอนล้ม)
+    in_bed_since: Dict[str, float] = field(default_factory=dict)
+    out_since: Optional[float] = None
+    exited: bool = False
+    hip: Point = (0.0, 0.0)                    # normalized ล่าสุด
+    det: Optional[Detection] = None
+    conf_sum: float = 0.0
+    n: int = 0
+    history: Deque[Tuple[float, float, float, bool]] = field(default_factory=deque)  # ts, hip_y_px, bbox_h, kp
+    # fall
+    drop_ts: Optional[float] = None
+    suspect_since: Optional[float] = None
+    suspect_last: Optional[float] = None
+    lying_since: Optional[float] = None
+    lying_last: Optional[float] = None
+    not_lying_since: Optional[float] = None
+    fallen: Optional[str] = None               # "FALL" / "ON_FLOOR" ขณะยังอยู่บนพื้น
+    last_alert: float = 0.0
+    criteria: Tuple[bool, bool, bool] = (False, False, False)
+    # บทบาท: patient (เคยครองเตียง) / caregiver (ตัวตรงเดินนอกเตียง ไม่เคยครองเตียง) / unknown
+    role: str = "unknown"
+    upright_since: Optional[float] = None
+    upright_last: Optional[float] = None
+    upright_now: bool = False
+    # assist: มีผู้ดูแลอยู่ใกล้ผู้ป่วย
+    assist_since: Optional[float] = None
+    assist_last: Optional[float] = None
+    assisted_until: float = 0.0
+    # เสี่ยงตกเตียง
+    risk_since: Optional[float] = None
+    risk_last: Optional[float] = None
+    risk_kind: Optional[str] = None
+    risk_fired: bool = False
+    risk_clear_since: Optional[float] = None
+    limb_prev: Optional[List[Point]] = None
+    limb_motion: Deque[Tuple[float, float]] = field(default_factory=deque)  # ts, ระยะขยับ/ขนาดตัว
+
+    def assisted(self, ts: float) -> bool:
+        return ts <= self.assisted_until
+
+    @property
+    def mean_conf(self) -> float:
+        return self.conf_sum / self.n if self.n else 0.0
+
+
+@dataclass
+class BedState:
+    bed: Bed
+    occupied: bool = False
+    in_since: Optional[float] = None
+    last_presence: Optional[float] = None
+
+    @property
+    def status(self) -> str:
+        return "OCCUPIED" if self.occupied else "VACANT"
+
+
+# ---------------------------------------------------------------- engine
+
+class RulesEngine:
+    """ประมวลกฎของกล้อง 1 ตัว · เรียก ``process(ts, detections)`` ทุกเฟรม → list ของ Event."""
+
+    def __init__(
+        self,
+        camera_id: str,
+        room_name: str,
+        zones: Zones,
+        rules: Section,
+        time_window_fn: Callable[[float, str, str], bool] = in_time_window,
+    ) -> None:
+        self.camera_id = camera_id
+        self.room_name = room_name
+        self.zones = zones
+        self.r = rules
+        self.time_window_fn = time_window_fn
+        self.tracks: Dict[int, TrackState] = {}
+        self.beds: Dict[str, BedState] = {b.bed_id: BedState(b) for b in zones.beds}
+        self._last_emit: Dict[str, float] = {}
+        self._now: float = 0.0
+
+    # ---------------- public
+    def bed_status(self) -> Dict[str, str]:
+        return {bid: st.status for bid, st in self.beds.items()}
+
+    def track_flags(self) -> Dict[int, str]:
+        """สถานะสั้นๆ ต่อ track สำหรับวาด overlay."""
+        out = {}
+        for tid, t in self.tracks.items():
+            flags = []
+            if t.patient_of:
+                flags.append("PATIENT-bed%s" % t.patient_of)
+            elif t.role == "caregiver" or t.from_door:
+                flags.append("CAREGIVER")
+            if t.assisted(self._now):
+                flags.append("ASSIST")
+            if t.risk_fired and t.risk_kind:
+                flags.append("EDGE-RISK")
+            if t.suspect_since is not None:
+                flags.append("SUSPECT")
+            if t.fallen:
+                flags.append(t.fallen)
+            out[tid] = " ".join(flags)
+        return out
+
+    def risk_summary(self) -> list:
+        """รายการคนที่กำลังเสี่ยงตกเตียง (ไว้โชว์กล่องเตือนบน dashboard — แสดงผลอย่างเดียว)."""
+        out = []
+        for tid, t in self.tracks.items():
+            if t.risk_fired and t.risk_kind:
+                since = t.risk_since if t.risk_since is not None else self._now
+                out.append({"track": tid, "kind": t.risk_kind, "bed": t.occupant_of or t.patient_of or "",
+                            "seconds": int(max(0.0, self._now - since))})
+        return out
+
+    def track_levels(self, ts: float) -> Dict[int, str]:
+        """ระดับสีสำหรับ "โหมดเส้นแกน" (แสดงผลอย่างเดียว — ไม่ใช่ตัวตัดสินการเตือน และไม่แก้กฎ).
+
+        normal=นอน/อยู่ในโซนเตียงปกติ · watch=ผู้ป่วยนั่ง/ลุกตัวตรงในโซนเตียง · warn=ขา/ลำตัวพ้นขอบเตียง
+        urgent=ล้ม/นอนพื้น หรือผู้ป่วยออกนอกโซนเตียงโดยไม่มีผู้ช่วย · outside=คนนอกโซนเตียง (ผู้ดูแล ฯลฯ)
+        """
+        out: Dict[int, str] = {}
+        for tid, t in self.tracks.items():
+            if ts - t.last_seen > 1.5:
+                continue
+            in_zone = any(point_in_polygon(t.hip, b.bed.polygon) for b in self.beds.values())
+            if t.fallen:
+                out[tid] = "urgent"
+            elif t.role == "patient":
+                if in_zone:
+                    out[tid] = "warn" if t.risk_fired else ("watch" if t.upright_now else "normal")
+                elif t.assisted(ts):
+                    out[tid] = "outside"
+                else:
+                    out[tid] = "urgent"
+            else:
+                out[tid] = "normal" if in_zone else "outside"
+        return out
+
+    def process(self, ts: float, detections: List[Detection]) -> List[Event]:
+        events: List[Event] = []
+        kconf = float(self.r.tracking.keypoint_conf)
+        seen_ids = set()
+
+        for det in detections:
+            hip_px, _ = det.hip_px(kconf)
+            hip = det.norm(hip_px)
+            t = self.tracks.get(det.track_id)
+            if t is None:
+                t = self._new_track(det.track_id, ts, hip, detections)
+                self.tracks[det.track_id] = t
+            t.last_seen = ts
+            t.hip = hip
+            t.det = det
+            t.conf_sum += det.conf
+            t.n += 1
+            seen_ids.add(det.track_id)
+
+        self._now = ts
+        visible = [self.tracks[i] for i in seen_ids]
+        self._update_beds(ts, visible)
+        self._update_roles(ts, visible)
+        self._update_assist(ts, visible)
+
+        for t in list(self.tracks.values()):
+            is_visible = t.track_id in seen_ids
+            ev = self._check_bed_exit(ts, t, is_visible, visible)
+            if ev:
+                events.append(ev)
+            if is_visible:
+                events.extend(self._check_fall(ts, t, visible))
+                ev = self._check_edge_risk(ts, t)
+                if ev:
+                    events.append(ev)
+
+        self._expire_tracks(ts)
+        return [e for e in events if self._pass_cooldown(e)]
+
+    # ---------------- tracks
+    def _new_track(self, tid: int, ts: float, hip: Point, dets: List[Detection]) -> TrackState:
+        t = TrackState(track_id=tid, first_seen=ts, last_seen=ts, born_hip=hip, hip=hip)
+        t.from_door = any(point_in_polygon(hip, p) for p in self.zones.door)
+        if t.from_door:
+            return t
+        margin = float(self.r.bed_exit.bed_edge_margin)
+        kconf = float(self.r.tracking.keypoint_conf)
+        for bs in self.beds.values():
+            if not bs.occupied:
+                continue
+            if signed_distance(hip, bs.bed.polygon) > margin:
+                continue
+            # มีคนอื่น (track เดิม) อยู่บนเตียงนี้ให้เห็นอยู่ → คนใหม่นี้ไม่ใช่ผู้ป่วยจากเตียง
+            someone_in_bed = any(
+                d.track_id != tid and point_in_polygon(d.norm(d.hip_px(kconf)[0]), bs.bed.polygon)
+                for d in dets
+            )
+            if not someone_in_bed:
+                t.occupant_of = t.patient_of = bs.bed.bed_id
+                log.debug("[%s] track %s born at edge of occupied bed %s", self.camera_id, tid, bs.bed.bed_id)
+                break
+        return t
+
+    def _expire_tracks(self, ts: float) -> None:
+        lost_s = float(self.r.tracking.track_lost_seconds)
+        for tid in list(self.tracks):
+            t = self.tracks[tid]
+            if ts - t.last_seen <= lost_s:
+                continue
+            pending_exit = t.occupant_of is not None and t.out_since is not None and not t.exited
+            if pending_exit:
+                continue
+            del self.tracks[tid]
+
+    # ---------------- A. bed occupancy
+    def _update_beds(self, ts: float, visible: List[TrackState]) -> None:
+        occ_s = float(self.r.bed.occupy_seconds)
+        hold_s = float(self.r.bed.occupancy_hold_minutes) * 60.0
+        for bid, bs in self.beds.items():
+            poly = bs.bed.polygon
+            inside_tracks = [t for t in visible if point_in_polygon(t.hip, poly)]
+            if inside_tracks:
+                bs.last_presence = ts
+                if bs.in_since is None:
+                    bs.in_since = ts
+                if not bs.occupied and ts - bs.in_since >= occ_s:
+                    bs.occupied = True
+                    log.info("[%s] bed %s OCCUPIED", self.camera_id, bid)
+            else:
+                bs.in_since = None
+                if bs.occupied and bs.last_presence is not None and ts - bs.last_presence > hold_s:
+                    bs.occupied = False
+                    log.info("[%s] bed %s VACANT (hold %.0f min expired)", self.camera_id, bid, hold_s / 60)
+            # track-level: ใครอยู่ในเตียงต่อเนื่อง ≥ occupy_seconds = ผู้ครองเตียง
+            for t in visible:
+                if point_in_polygon(t.hip, poly):
+                    since = t.in_bed_since.setdefault(bid, ts)
+                    if ts - since >= occ_s and t.occupant_of != bid:
+                        t.occupant_of = t.patient_of = bid
+                        t.exited = False
+                        t.out_since = None
+                else:
+                    t.in_bed_since.pop(bid, None)
+
+    # ---------------- B. bed exit
+    def _check_bed_exit(
+        self, ts: float, t: TrackState, is_visible: bool, visible: List[TrackState]
+    ) -> Optional[Event]:
+        bid = t.occupant_of
+        if bid is None or t.exited or bid not in self.beds:
+            return None
+        bs = self.beds[bid]
+        poly = bs.bed.polygon
+        margin = float(self.r.bed_exit.bed_edge_margin)
+
+        if not is_visible:
+            # track หายไปขณะกำลังออก: ถ้ามีคนกลับไปอยู่บนเตียง → ยกเลิก
+            if t.out_since is not None and any(point_in_polygon(o.hip, poly) for o in visible):
+                t.out_since = None
+                t.exited = True
+            if t.out_since is None:
+                return None
+        else:
+            if signed_distance(t.hip, poly) > margin:
+                if t.out_since is None:
+                    t.out_since = ts
+            else:
+                t.out_since = None
+                return None
+
+        if ts - t.out_since < float(self.r.bed_exit.bed_exit_seconds):
+            return None
+
+        # ---- ยืนยันลุกจากเตียง
+        t.exited = True
+        t.occupant_of = None
+        t.out_since = None
+        bs.occupied = False
+        bs.in_since = None
+        log.info("[%s] bed %s exit by track %s", self.camera_id, bid, t.track_id)
+        if not self.time_window_fn(ts,self.r.bed_exit.window_start, self.r.bed_exit.window_end):
+            log.info("[%s] bed exit outside alert window — not reported", self.camera_id)
+            return None
+
+        tags = []
+        if t.assisted(ts):
+            tags.append("assisted")
+        elif self._others_present(t, visible):
+            tags.append("others_present")
+        suppress = "assisted" in tags and bool(self.r.bed_exit.suppress_assisted)
+        return Event(
+            type="BED_EXIT", ts=ts, camera_id=self.camera_id, room_name=self.room_name, bed_id=bid,
+            confidence=round(t.mean_conf, 3), tags=tags, track_id=t.track_id,
+            bbox=t.det.bbox if t.det else None, suppress_alert=suppress,
+        )
+
+    def _others_present(self, t: TrackState, visible: List[TrackState]) -> bool:
+        """มีคนอื่น (ไม่ใช่ track ซ้ำของคนเดียวกัน) อยู่ในภาพตอนนี้ไหม."""
+        for o in visible:
+            if o.track_id == t.track_id or o.det is None:
+                continue
+            if t.det is not None and iou(o.det.bbox, t.det.bbox) > 0.5:
+                continue
+            return True
+        return False
+
+    # ---------------- E. role (ผู้ป่วย / ผู้ดูแล)
+    def _update_roles(self, ts: float, visible: List[TrackState]) -> None:
+        rc = self.r.get("role") or {}
+        up_s = float(rc.get("caregiver_upright_seconds", 4))
+        up_deg = float(rc.get("upright_torso_deg", 35))
+        up_asp = float(rc.get("upright_max_aspect", 0.8))
+        kconf = float(self.r.tracking.keypoint_conf)
+        gap = float(self.r.fall.suspect_gap_tolerance_s)
+        for t in visible:
+            det = t.det
+            if det is None:
+                continue
+            torso = det.torso_px(kconf)
+            ang = torso_angle_from_vertical(torso[0], torso[1]) if torso else None
+            upright = det.aspect <= up_asp and (ang is None or ang <= up_deg)
+            t.upright_now = upright
+            t.upright_since, t.upright_last = self._latch(ts, upright, t.upright_since, t.upright_last, gap)
+            if t.patient_of:
+                t.role = "patient"
+            elif t.from_door:
+                t.role = "caregiver"
+            elif t.upright_since is not None and ts - t.upright_since >= up_s:
+                t.role = "caregiver"
+            elif t.role != "caregiver":
+                t.role = "unknown"
+
+    # ---------------- F. assist (ผู้ดูแลอยู่ใกล้ผู้ป่วย)
+    def _update_assist(self, ts: float, visible: List[TrackState]) -> None:
+        ac = self.r.get("assist") or {}
+        prox = float(ac.get("proximity", 0.5))
+        min_s = float(ac.get("min_seconds", 2))
+        hold_s = float(ac.get("hold_seconds", 10))
+        gap = float(self.r.fall.suspect_gap_tolerance_s)
+        for p in visible:
+            if p.role != "patient" or p.det is None:
+                continue
+            x1, y1, x2, y2 = p.det.bbox
+            size = max(x2 - x1, y2 - y1)
+            m = prox * size
+            near = False
+            for c in visible:
+                if c is p or c.det is None or c.role == "patient":
+                    continue
+                if not (c.role == "caregiver" or c.upright_now):
+                    continue
+                if iou(c.det.bbox, p.det.bbox) > 0.7:      # track ซ้ำของคนเดียวกัน
+                    continue
+                cx1, cy1, cx2, cy2 = c.det.bbox
+                if cx2 >= x1 - m and cx1 <= x2 + m and cy2 >= y1 - m and cy1 <= y2 + m:
+                    near = True
+                    break
+            p.assist_since, p.assist_last = self._latch(ts, near, p.assist_since, p.assist_last, gap)
+            if p.assist_since is not None and ts - p.assist_since >= min_s:
+                p.assisted_until = ts + hold_s
+
+    # ---------------- G. เสี่ยงตกเตียง (ขา/ลำตัวพ้นขอบเตียงขณะผู้ป่วยยังอยู่บนเตียง)
+    def _limb_motion(self, ts: float, t: TrackState) -> float:
+        det = t.det
+        kconf = float(self.r.tracking.keypoint_conf)
+        pts = [det.kp(i, kconf) for i in (KP_L_KNEE, KP_R_KNEE, KP_L_ANKLE, KP_R_ANKLE)]
+        size = max(det.bbox_w, det.bbox_h)
+        if t.limb_prev is not None and all(pts) and all(t.limb_prev):
+            d = sum(((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5 for a, b in zip(pts, t.limb_prev))
+            t.limb_motion.append((ts, d / size))
+        t.limb_prev = pts if all(pts) else None
+        while t.limb_motion and ts - t.limb_motion[0][0] > 1.0:
+            t.limb_motion.popleft()
+        return sum(m for _, m in t.limb_motion)
+
+    def _check_edge_risk(self, ts: float, t: TrackState) -> Optional[Event]:
+        ec = self.r.get("edge_risk") or {}
+        if not ec.get("enabled", False) or t.det is None:
+            return None
+        bid = t.occupant_of
+        if bid is None or t.exited or bid not in self.beds:
+            return None
+        det = t.det
+        kconf = float(self.r.tracking.keypoint_conf)
+        motion = self._limb_motion(ts, t)
+        poly = self.beds[bid].bed.polygon
+        edge_m = float(self.r.bed_exit.bed_edge_margin)
+        hip_ok = signed_distance(t.hip, poly) <= edge_m          # สะโพกยังอยู่ในเตียง/ติดขอบ
+
+        kind = None
+        if hip_ok and not t.assisted(ts):
+            lm = float(ec.get("leg_margin", 0.02))
+            legs = [det.kp(i, kconf) for i in (KP_L_KNEE, KP_R_KNEE, KP_L_ANKLE, KP_R_ANKLE)]
+            if any(p is not None and signed_distance(det.norm(p), poly) > lm for p in legs):
+                kind = "legs_over_edge"
+            else:
+                sh = det.shoulder_px(kconf)
+                if sh is not None and signed_distance(det.norm(sh), poly) > float(ec.get("torso_margin", 0.03)):
+                    kind = "torso_over_edge"
+
+        gap = float(self.r.fall.suspect_gap_tolerance_s)
+        t.risk_since, t.risk_last = self._latch(ts, kind is not None, t.risk_since, t.risk_last, gap)
+        if kind is not None:
+            t.risk_kind = kind
+            t.risk_clear_since = None
+        else:
+            if t.risk_clear_since is None:
+                t.risk_clear_since = ts
+            if t.risk_fired and ts - t.risk_clear_since >= float(ec.get("clear_seconds", 5)):
+                t.risk_fired = False
+                t.risk_kind = None
+        if kind is None or t.risk_fired or t.risk_since is None:
+            return None
+        if ts - t.risk_since < float(ec.get("risk_seconds", 5)):
+            return None
+        if not self.time_window_fn(ts, ec.get("window_start", "20:00"), ec.get("window_end", "06:00")):
+            return None
+        t.risk_fired = True
+        tags = [kind]
+        if motion >= float(ec.get("restless_motion", 0.35)):
+            tags.append("restless")
+        tags.append("from_bed")
+        log.info("[%s] BED_EDGE_RISK bed %s track %s %s motion=%.2f", self.camera_id, bid, t.track_id, kind, motion)
+        return Event(
+            type="BED_EDGE_RISK", ts=ts, camera_id=self.camera_id, room_name=self.room_name, bed_id=bid,
+            confidence=round(t.mean_conf, 3), tags=tags, track_id=t.track_id, bbox=det.bbox,
+        )
+
+    # ---------------- C. fall / on-floor
+    def _check_fall(self, ts: float, t: TrackState, visible: List[TrackState]) -> List[Event]:
+        f = self.r.fall
+        det = t.det
+        assert det is not None
+        kconf = float(self.r.tracking.keypoint_conf)
+        hip_px, has_kp = det.hip_px(kconf)
+
+        # history · ใช้ "ขนาดตัว" = ด้านยาวของ bbox เป็นฐานของ drop_ratio
+        # (คนยืน = ความสูง bbox ตามสเปก · คนนอนบนเตียง bbox เตี้ย จะไม่ทำให้ขยับนิดเดียวกลายเป็น "ตก")
+        t.history.append((ts, hip_px[1], max(det.bbox_h, det.bbox_w), has_kp))
+        hist_s = max(float(self.r.tracking.history_seconds), float(f.drop_window_s))
+        while t.history and ts - t.history[0][0] > hist_s:
+            t.history.popleft()
+
+        # 1) มุมลำตัว
+        angle = None
+        torso = det.torso_px(kconf)
+        if torso is not None:
+            angle = torso_angle_from_vertical(torso[0], torso[1])
+        c_angle = angle is not None and angle > float(f.torso_angle_deg)
+
+        # 2) สะโพกตกเร็ว (เทียบเฉพาะ sample ชนิดเดียวกัน kp/fallback)
+        for (hts, hy, hh, hkp) in t.history:
+            if hts >= ts or ts - hts > float(f.drop_window_s) or hkp != has_kp:
+                continue
+            if hip_px[1] - hy > float(f.drop_ratio) * hh:
+                t.drop_ts = ts
+                break
+        c_drop = t.drop_ts is not None and ts - t.drop_ts <= float(f.drop_latch_s)
+
+        # 3) bbox กว้าง/สูง
+        c_aspect = det.aspect > float(f.aspect_ratio)
+
+        t.criteria = (c_angle, c_drop, c_aspect)
+        n_crit = int(c_angle) + int(c_drop) + int(c_aspect)
+        suspect = n_crit >= int(f.min_criteria)
+        lying = suspect or (c_angle and c_aspect) or (angle is None and c_aspect)
+
+        in_bed = any(point_in_polygon(t.hip, b.bed.polygon) for b in self.beds.values())
+        if self.zones.floor:
+            on_floor_zone = any(point_in_polygon(t.hip, p) for p in self.zones.floor)
+        else:
+            on_floor_zone = True
+        floor_ok = on_floor_zone and not in_bed
+
+        # นับเวลาค้างเฉพาะตอนอยู่นอกเตียง/ในพื้นที่ floor (นอนบนเตียงนานๆ ต้องไม่สะสมเวลา)
+        gap = float(f.suspect_gap_tolerance_s)
+        t.suspect_since, t.suspect_last = self._latch(
+            ts, suspect and floor_ok, t.suspect_since, t.suspect_last, gap)
+        t.lying_since, t.lying_last = self._latch(
+            ts, lying and floor_ok, t.lying_since, t.lying_last, gap)
+
+        events: List[Event] = []
+        others = self._others_present(t, visible)
+        # ผู้ดูแลกำลังพยุงอยู่และไม่ได้ตกเร็ว (ค่อยๆ ลง/นั่งพื้น) → บันทึกแต่ไม่แจ้งเตือน
+        calm_assist = t.assisted(ts) and not c_drop
+
+        if t.fallen is None:
+            etype = None
+            if t.suspect_since is not None and ts - t.suspect_since >= float(f.fall_confirm_seconds) and floor_ok:
+                etype = "FALL"
+            elif t.lying_since is not None and ts - t.lying_since >= float(f.on_floor_seconds) and floor_ok:
+                etype = "ON_FLOOR"
+            if etype:
+                t.fallen = etype
+                t.last_alert = ts
+                t.not_lying_since = None
+                log.info("[%s] %s track %s criteria=%s angle=%s", self.camera_id, etype, t.track_id, t.criteria, angle)
+                events.append(self._fall_event(etype, ts, t, n_crit, others, repeat=False, calm_assist=calm_assist))
+        else:
+            # ยังอยู่บนพื้นหรือลุกแล้ว
+            if lying:
+                t.not_lying_since = None
+            else:
+                if t.not_lying_since is None:
+                    t.not_lying_since = ts
+                if ts - t.not_lying_since >= float(f.recover_seconds):
+                    log.info("[%s] track %s recovered from %s", self.camera_id, t.track_id, t.fallen)
+                    t.fallen = None
+                    t.suspect_since = t.lying_since = t.drop_ts = None
+                    t.not_lying_since = None
+                    return events
+            if ts - t.last_alert >= float(self.r.alert.repeat_minutes) * 60.0:
+                t.last_alert = ts
+                events.append(self._fall_event(t.fallen, ts, t, n_crit, others, repeat=True, calm_assist=calm_assist))
+        return events
+
+    @staticmethod
+    def _latch(ts: float, cond: bool, since: Optional[float], last: Optional[float], gap: float):
+        if cond:
+            return (since if since is not None else ts), ts
+        if since is not None and last is not None and ts - last <= gap:
+            return since, last
+        return None, None
+
+    def _fall_event(
+        self, etype: str, ts: float, t: TrackState, n_crit: int, others: bool, repeat: bool, calm_assist: bool = False
+    ) -> Event:
+        tags = []
+        if repeat:
+            tags.append("repeat")
+        if calm_assist:
+            tags.append("assisted")
+        elif others:
+            tags.append("others_present")
+        if t.role == "caregiver":
+            tags.append("caregiver")
+        # ใครล้ม: AI แยกหน้า/ชุดไม่ได้ → ใช้ "ที่มาของ track" แทน
+        #   from_bed  = track เกิดที่ขอบเตียงที่มีคนนอน (= ผู้ป่วยเตียงนั้น)
+        #   from_door = เดินเข้ามาทางประตู (น่าจะเป็นเจ้าหน้าที่/ญาติ) · ต้องวาด door zone
+        #   unknown_person = track ขาดช่วง/เกิดกลางห้อง ระบุไม่ได้
+        if t.patient_of:
+            tags.append("from_bed")
+        elif t.from_door:
+            tags.append("from_door")
+        else:
+            tags.append("unknown_person")
+        crit_names = [n for n, c in zip(("torso_angle", "hip_drop", "aspect"), t.criteria) if c]
+        tags.extend(crit_names)
+        conf = (t.det.conf if t.det else 0.0) * max(n_crit, 1) / 3.0
+        return Event(
+            type=etype, ts=ts, camera_id=self.camera_id, room_name=self.room_name,
+            bed_id=t.patient_of or self._nearest_bed(t.hip), confidence=round(conf, 3), tags=tags,
+            track_id=t.track_id, bbox=t.det.bbox if t.det else None, repeat=repeat,
+            suppress_alert=calm_assist,
+        )
+
+    def _nearest_bed(self, p: Point) -> Optional[str]:
+        best, best_d = None, 1e9
+        for bid, bs in self.beds.items():
+            d = signed_distance(p, bs.bed.polygon)
+            if d < best_d:
+                best, best_d = bid, d
+        return best
+
+    # ---------------- D. cooldown
+    def _pass_cooldown(self, e: Event) -> bool:
+        if e.repeat:
+            return True
+        last = self._last_emit.get(e.type)
+        if last is not None and e.ts - last < float(self.r.alert.cooldown_seconds):
+            log.info("[%s] %s suppressed by cooldown", self.camera_id, e.type)
+            return False
+        self._last_emit[e.type] = e.ts
+        return True

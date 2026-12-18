@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}ยามราตรี{% endblock %}</title>
+{% block head %}{% endblock %}
+<style>
+  :root { --bg:#f5f6f8; --card:#fff; --ink:#1d2330; --muted:#6b7280; --line:#e3e6ec;
+          --crit:#c62828; --warn:#d97706; --ok:#15803d; --sys:#475569; --accent:#1e40af; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "Sarabun", "Noto Sans Thai", system-ui, sans-serif; background:var(--bg); color:var(--ink); font-size:16px; }
+  header { background:#111827; color:#fff; padding:10px 16px; display:flex; gap:16px; align-items:center; flex-wrap:wrap; }
+  header a { color:#e5e7eb; text-decoration:none; padding:6px 4px; }
+  header a:hover { color:#fff; text-decoration:underline; }
+  header .brand { font-weight:700; font-size:18px; margin-right:8px; }
+  .mode { margin-left:auto; padding:3px 10px; border-radius:12px; font-size:13px; font-weight:700; }
+  .mode-shadow { background:#fde68a; color:#78350f; }
+  .mode-live { background:#bbf7d0; color:#14532d; }
+  main { max-width:1100px; margin:0 auto; padding:16px; }
+  h1 { font-size:22px; margin:8px 0 16px; }
+  h2 { font-size:18px; margin:24px 0 10px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(300px, 1fr)); gap:14px; }
+  table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); }
+  th, td { padding:8px 10px; border-bottom:1px solid var(--line); text-align:left; vertical-align:middle; }
+  th { background:#f9fafb; font-weight:600; font-size:14px; color:var(--muted); }
+  td.num, th.num { text-align:right; font-variant-numeric: tabular-nums; }
+  .sev { font-weight:700; font-size:13px; padding:2px 8px; border-radius:10px; color:#fff; white-space:nowrap; }
+  .sev-CRITICAL { background:var(--crit); } .sev-WARNING { background:var(--warn); } .sev-SYSTEM { background:var(--sys); }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; }
+  .on { background:var(--ok); } .off { background:var(--crit); }
+  .muted { color:var(--muted); font-size:14px; }
+  .tag { display:inline-block; font-size:12px; background:#eef2ff; color:#3730a3; border-radius:8px; padding:1px 7px; margin:1px; }
+  .lbl-true_positive { color:var(--ok); font-weight:700; } .lbl-false_positive { color:var(--crit); font-weight:700; }
+  form.filters { display:flex; gap:8px; flex-wrap:wrap; align-items:end; margin-bottom:12px; }
+  form.filters label { display:flex; flex-direction:column; font-size:13px; color:var(--muted); }
+  input, select, textarea { font:inherit; padding:6px 8px; border:1px solid #cbd5e1; border-radius:6px; background:#fff; }
+  button, .btn { font:inherit; padding:8px 14px; border-radius:6px; border:1px solid #cbd5e1; background:#fff; cursor:pointer; text-decoration:none; color:var(--ink); display:inline-block; }
+  .btn-primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .btn-ok { background:var(--ok); border-color:var(--ok); color:#fff; font-size:18px; padding:12px 22px; }
+  .btn-bad { background:var(--crit); border-color:var(--crit); color:#fff; font-size:18px; padding:12px 22px; }
+  img.thumb { width:120px; border-radius:4px; display:block; }
+  img.full, video { max-width:100%; border-radius:6px; background:#000; }
+  .notice { background:#ecfdf5; border:1px solid #a7f3d0; padding:10px 12px; border-radius:6px; margin-bottom:12px; }
+  .warnbox { background:#fff7ed; border:1px solid #fed7aa; padding:10px 12px; border-radius:6px; margin-bottom:12px; }
+  @media (max-width:640px) { .hide-sm { display:none; } th, td { padding:6px; } }
+</style>
+</head>
+<body>
+<header>
+  <span class="brand">ยามราตรี</span>
+  <a href="/">สถานะ</a>
+  <a href="/live">เรียลไทม์</a>
+  <a href="/zones">วาดกรอบเตียง</a>
+  <a href="/events">เหตุการณ์</a>
+  <a href="/events?type=FALL">บันทึกการล้ม</a>
+  <a href="/export">สรุป / ส่งออก</a>
+  <span class="mode mode-{{ mode }}">{{ 'LIVE · ส่งแจ้งเตือนจริง' if mode == 'live' else 'SHADOW · บันทึกอย่างเดียว' }}</span>
+</header>
+<div id="viewmode" style="background:{{ '#7f1d1d' if real_on else '#0f172a' }};color:#fff;padding:6px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;font-size:14px">
+  {% if real_on %}
+    <strong>⚠ โหมดภาพจริงเปิดอยู่</strong><span>กลับเป็นโหมดเส้นแกนเองใน ~{{ real_left_min }} นาที</span>
+    <form method="post" action="/lock" style="margin:0"><input type="hidden" name="next" value="{{ request.url.path if request is defined else '/' }}"><button type="submit" style="padding:3px 10px">กลับเป็นโหมดเส้นแกน</button></form>
+  {% else %}
+    <strong>🛡 โหมดเส้นแกน</strong><span>หน้าจอไม่แสดงภาพจริง (ไม่เห็นหน้า ผิว เสื้อผ้า หรือสภาพห้อง)</span>
+    {% if real_enabled %}
+    <form method="post" action="/unlock" style="margin:0;margin-left:auto;display:flex;gap:6px;align-items:center">
+      <input type="hidden" name="next" value="{{ request.url.path if request is defined else '/' }}">
+      <input type="password" name="passcode" placeholder="รหัสดูภาพจริง (เฉพาะผู้มีสิทธิ์)" autocomplete="off" style="padding:3px 8px;width:230px">
+      <button type="submit" style="padding:3px 10px">ปลดล็อก 5 นาที</button>
+    </form>
+    {% else %}<span style="margin-left:auto;color:#94a3b8">โหมดภาพจริงปิดใช้งาน (ยังไม่ได้ตั้งรหัส)</span>{% endif %}
+  {% endif %}
+  {% if unlock_err == 'bad' %}<span style="color:#fca5a5">รหัสไม่ถูกต้อง</span>{% elif unlock_err == 'wait' %}<span style="color:#fca5a5">ใส่ผิดหลายครั้ง รอ 1 นาที</span>{% elif unlock_err == 'disabled' %}<span style="color:#fca5a5">โหมดภาพจริงปิดใช้งาน</span>{% endif %}
+</div>
+<main>
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

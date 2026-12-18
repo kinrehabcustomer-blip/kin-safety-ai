@@ -1,0 +1,114 @@
+# ค่า threshold ทั้งหมดของระบบ — แก้ที่นี่ ไม่ต้องแก้โค้ด (รีสตาร์ท service หลังแก้)
+# ค่าเวลาเป็นวินาที ยกเว้นที่ระบุว่านาที · พิกัดแบบ normalized (0–1)
+
+# ---------- A. Bed occupancy ----------
+bed:
+  occupy_seconds: 10            # สะโพกอยู่ในเตียงต่อเนื่องเท่านี้ → OCCUPIED
+  occupancy_hold_minutes: 30    # คง OCCUPIED แม้ไม่เห็นคน (ห่มผ้ามิด) นานสูงสุด
+
+# ---------- B. Bed-exit ----------
+bed_exit:
+  window_start: "20:00"         # ช่วงเวลาที่แจ้งเตือนลุกจากเตียง (ข้ามเที่ยงคืนได้)
+  window_end: "06:00"
+  bed_exit_seconds: 5           # สะโพกออกนอกเตียงต่อเนื่องเท่านี้ → แจ้ง
+  bed_edge_margin: 0.05         # ระยะจากขอบเตียง: track ใหม่เกิดในระยะนี้ = มาจากเตียง
+                                # และใช้เป็น hysteresis: ต้องออกห่างขอบเกินระยะนี้จึงนับว่า "ออกนอกเตียง"
+  suppress_assisted: true       # มีคนอื่นในห้องขณะลุก → ติด tag assisted และไม่ส่งแจ้งเตือน (แต่บันทึก)
+
+# ---------- C. Fall / On-floor ----------
+fall:
+  torso_angle_deg: 60           # ลำตัวเอียงจากแนวดิ่งเกินนี้
+  drop_ratio: 0.4               # สะโพกตกลง > ratio × ความสูง bbox ก่อนตก
+  drop_window_s: 1.0            # ...ภายในเวลานี้
+  drop_latch_s: 5.0             # จำว่า "เพิ่งตก" ไว้นานเท่านี้ (ให้เกณฑ์ข้อ 2 ใช้ร่วมกับการค้าง 3s ได้)
+  aspect_ratio: 1.2             # bbox กว้าง/สูง เกินนี้
+  min_criteria: 2               # ต้องเข้าอย่างน้อยกี่ข้อใน 3 ข้อ → FALL_SUSPECT
+  fall_confirm_seconds: 3       # FALL_SUSPECT ค้างเท่านี้ + อยู่นอกเตียง → FALL_CONFIRMED
+  suspect_gap_tolerance_s: 1.0  # ยอมให้ตรวจไม่เข้าเกณฑ์สั้นๆ ไม่เกินนี้ (กัน keypoint กระพริบ)
+  on_floor_seconds: 10          # นอนในพื้นที่ floor ต่อเนื่องเท่านี้ → ON_FLOOR
+  recover_seconds: 5            # ไม่อยู่ในท่านอนต่อเนื่องเท่านี้ → ถือว่าลุกขึ้นแล้ว (หยุดส่งซ้ำ)
+
+# ---------- D. ป้องกันแจ้งซ้ำ ----------
+alert:
+  cooldown_seconds: 60          # ต่อ (กล้อง, ประเภท event)
+  repeat_minutes: 2             # FALL/ON_FLOOR ยังค้าง → ส่งซ้ำ "ยังอยู่บนพื้น"
+  retry_count: 3                # LINE ส่งไม่สำเร็จ → ลองใหม่
+  retry_delay_s: 2
+  request_timeout_s: 10
+
+# ---------- E. แยกบทบาท: ผู้ป่วย / ผู้ดูแล ----------
+role:
+  caregiver_upright_seconds: 4  # ยืน/เดินตัวตรงนอกเตียงต่อเนื่องเท่านี้ + ไม่เคยเป็นผู้ครองเตียง → "ผู้ดูแล"
+  upright_torso_deg: 35         # ลำตัวเอียงจากแนวดิ่งไม่เกินนี้ = ตัวตรง
+  upright_max_aspect: 0.8       # bbox กว้าง/สูง ไม่เกินนี้ = ตัวตรง
+
+# ---------- F. ผู้ดูแลช่วยพยุงผู้ป่วย (assist) ----------
+assist:
+  proximity: 0.5                # ผู้ดูแลอยู่ใกล้ผู้ป่วยภายใน (สัดส่วน × ขนาดตัวผู้ป่วย) = ใกล้พอจะช่วย
+  min_seconds: 2                # ใกล้ต่อเนื่องเท่านี้ → เริ่มนับว่า "กำลังช่วย"
+  hold_seconds: 10              # คงสถานะ assisted ต่ออีกเท่านี้หลังผู้ดูแลถอยออก
+  # ขณะ assisted: ลุกจากเตียง / ลงนั่งพื้นช้าๆ → บันทึกแต่ไม่แจ้งเตือน
+  # แต่ถ้า "สะโพกตกเร็ว" (ล้มจริงขณะพยุง) → ยังแจ้งเตือนตามปกติ
+
+# ---------- G. เสี่ยงตกเตียง (ลำตัว/ขาพ้นขอบเตียง) ----------
+edge_risk:
+  enabled: true
+  window_start: "20:00"
+  window_end: "06:00"
+  leg_margin: 0.02              # เข่า/ข้อเท้าอยู่นอกขอบเตียงเกินระยะนี้ = ขาพ้นเตียง
+  torso_margin: 0.03            # ไหล่อยู่นอกขอบเตียงเกินระยะนี้ (ขณะสะโพกยังอยู่ในเตียง) = ลำตัวเอียงออก
+  risk_seconds: 5               # ค้างในท่าเสี่ยงต่อเนื่องเท่านี้ → BED_EDGE_RISK
+  clear_seconds: 5              # ออกจากท่าเสี่ยงต่อเนื่องเท่านี้ → พร้อมแจ้งรอบใหม่
+  restless_motion: 0.35         # ขาขยับสะสม (× ขนาดตัว ต่อวินาที) เกินนี้ = ติด tag "restless"
+
+# ---------- H. เก็บข้อมูลสำหรับเทรนภายหลัง (เก็บในเครื่องเท่านั้น ไม่ส่งออกนอก LAN) ----------
+datalog:
+  enabled: true
+  pose_hz: 1.0                  # บันทึกโครงกระดูก + บทบาท ต่อกล้อง ความถี่นี้ (ครั้ง/วินาที)
+  image_every_people_s: 10      # ภาพดิบ: ทุกกี่วินาทีเมื่อมีคนในภาพ
+  image_every_idle_s: 120       #           ทุกกี่วินาทีเมื่อไม่มีคน
+  image_every_flag_s: 3         #           ถี่ขึ้นเมื่อมี assist / เสี่ยงตกเตียง
+  jpeg_quality: 85
+  max_gb: 4                     # เพดานขนาดรวมของ data/dataset — เต็มแล้วหยุดเก็บภาพ (ลบเองตอนเช้าหลังใช้เสร็จ)
+
+# ---------- Tracking ----------
+tracking:
+  keypoint_conf: 0.3            # keypoint ต่ำกว่านี้ไม่ใช้ (fallback เป็นกึ่งกลางขอบล่าง bbox)
+  track_lost_seconds: 3         # track หายไปนานเท่านี้ → ลบออก
+  history_seconds: 3            # เก็บประวัติตำแหน่งย้อนหลัง (ใช้คำนวณการตก)
+
+# ---------- Inference ----------
+inference:
+  model: yolo11n-pose.pt        # n หรือ s · export เป็น TensorRT ด้วย tools/export_engine.py
+  engine_dir: models            # ที่เก็บ .engine (cache)
+  imgsz: 640
+  det_conf: 0.35                # confidence ขั้นต่ำของการตรวจจับคน
+  iou: 0.5
+  half: true                    # FP16
+  tracker: bytetrack.yaml
+
+# ---------- Capture ----------
+capture:
+  default_fps: 8
+  reconnect_min_s: 2
+  reconnect_max_s: 60
+  offline_alert_seconds: 120    # กล้องดับเกินนี้ → CAMERA_OFFLINE
+  read_timeout_s: 10            # ไม่ได้เฟรมใหม่นานเท่านี้ → ถือว่าหลุด แล้ว reconnect
+
+# ---------- Recorder ----------
+recorder:
+  pre_seconds: 10
+  post_seconds: 10
+  jpeg_quality: 80              # คุณภาพเฟรมใน ring buffer (เก็บแบบ JPEG ประหยัด RAM)
+  retention_days: 30
+  min_free_gb: 5
+  cleanup_interval_minutes: 30
+
+# ---------- Health ----------
+health:
+  heartbeat_seconds: 60
+  watchdog_stall_seconds: 120   # main loop ค้างเกินนี้ → restart (systemd WatchdogSec ต้องตรงกัน)
+  tegrastats_minutes: 5
+  status_write_seconds: 5       # เขียน data/status.json ให้ dashboard
+  log_max_mb: 10
+  log_backups: 5

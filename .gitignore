@@ -1,0 +1,28 @@
+# secrets
+.env
+
+# runtime data (คลิป / snapshot / DB / log)
+data/
+logs/
+
+# models
+*.engine
+*.onnx
+*.pt
+models/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# test clips (ใหญ่ + อาจมีภาพผู้ป่วย)
+tests/videos/*
+!tests/videos/README.md
+
+# editor
+.vscode/
+.env.*
+!.env.example
+sounds/*.wav.tmp

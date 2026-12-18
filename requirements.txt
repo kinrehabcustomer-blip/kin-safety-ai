@@ -1,0 +1,14 @@
+# ติดตั้งใน venv แบบ --system-site-packages บน Jetson (ดู README ขั้นตอนติดตั้ง)
+#
+# ห้ามติดตั้งจากไฟล์นี้: torch / torchvision (ใช้ wheel ของ NVIDIA/Ultralytics สำหรับ JetPack ตามคู่มือ),
+#                     opencv (ใช้ของ JetPack ที่มี GStreamer), tensorrt (มากับ JetPack)
+ultralytics>=8.3
+lap>=0.5.12            # ByteTrack
+pyyaml>=5.4
+requests>=2.25
+fastapi>=0.95
+uvicorn>=0.22
+jinja2>=3.0
+python-multipart>=0.0.6
+pytest>=7.0
+httpx>=0.24            # ใช้กับ test dashboard (fastapi TestClient)

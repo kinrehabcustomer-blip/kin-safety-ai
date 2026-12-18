@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}{{ TYPE_TH.get(e.type, e.type) }} · ห้อง {{ e.room_name }}{% endblock %}
+{% block content %}
+{% if request.query_params.get('deleted') %}<div class="notice">ลบคลิปและภาพแล้ว (ยังเก็บบันทึกเหตุการณ์ไว้)</div>{% endif %}
+{% if request.query_params.get('saved') %}<div class="notice">บันทึกผลยืนยันแล้ว ขอบคุณครับ/ค่ะ</div>{% endif %}
+<h1><span class="sev sev-{{ e.severity }}">{{ e.severity }}</span>
+  {{ TYPE_TH.get(e.type, e.type) }} · ห้อง {{ e.room_name }}{% if e.bed_id %} · เตียง {{ e.bed_id }}{% endif %}</h1>
+<p class="muted">{{ e.ts|ts }} · กล้อง {{ e.camera_id }} · โหมด {{ e.mode }} · ความมั่นใจ {{ e.confidence }}
+  · {{ 'ส่งแจ้งเตือนแล้ว' if e.sent else 'ไม่ได้ส่งแจ้งเตือน' }}
+  {% for t in e.tags %}<span class="tag tag-{{ t }}">{{ TAG_TH.get(t, t) }}</span>{% endfor %}</p>
+
+{% if e.severity != 'SYSTEM' %}
+<div class="card" style="margin-bottom:14px">
+  <form method="post" action="/events/{{ e.id }}/label">
+    <p style="margin-top:0"><strong>เหตุการณ์นี้แจ้งถูกหรือไม่?</strong>
+      {% if e.label == 'true_positive' %} — ปัจจุบัน: <span class="lbl-true_positive">แจ้งถูก</span>
+      {% elif e.label == 'false_positive' %} — ปัจจุบัน: <span class="lbl-false_positive">แจ้งผิด</span>{% endif %}
+      {% if e.labeled_by %}<span class="muted"> (โดย {{ e.labeled_by }} {{ e.labeled_at|ts }})</span>{% endif %}</p>
+    <p>
+      <label class="muted">ชื่อผู้ยืนยัน <input name="labeled_by" value="{{ e.labeled_by or '' }}" placeholder="{{ user_name }}"></label>
+    </p>
+    <p><label class="muted">หมายเหตุ (ไม่บังคับ)<br>
+      <textarea name="note" rows="2" style="width:100%" placeholder="เช่น ผู้ป่วยลุกไปห้องน้ำ / ญาติเดินผ่าน">{{ e.note or '' }}</textarea></label></p>
+    <button class="btn-ok" name="label" value="true_positive" type="submit">✔ แจ้งถูก</button>
+    <button class="btn-bad" name="label" value="false_positive" type="submit">✘ แจ้งผิด</button>
+    {% if e.label %}<button class="btn" name="label" value="clear" type="submit">ล้างผล</button>{% endif %}
+  </form>
+</div>
+{% endif %}
+
+<div class="grid">
+  <div class="card">
+    <strong>ภาพขณะเกิดเหตุ {{ '(ภาพจริง)' if real_on else '(โหมดเส้นแกน)' }}</strong><br>
+    {% if e.snapshot_path %}<img class="full" src="/media/{{ e.id }}/snapshot{{ '?real=1' if real_on else '' }}" alt="snapshot"
+      onerror="this.outerHTML='<span class=muted>ไม่มีภาพโหมดเส้นแกนของเหตุการณ์นี้ (เหตุการณ์เก่าก่อนเริ่มโหมดเส้นแกน) — ปลดล็อกภาพจริงด้านบนเพื่อดู</span>'">
+    {% else %}<span class="muted">ไม่มีภาพ (ลบตามระยะเก็บรักษาแล้ว หรือเป็นเหตุการณ์ระบบ)</span>{% endif %}
+  </div>
+  <div class="card">
+    <strong>คลิป 10 วินาทีก่อน–หลัง</strong><br>
+    {% if e.clip_path and not real_on %}
+      <span class="muted">คลิปเป็นภาพจริง — ต้องปลดล็อกด้วยรหัสที่แถบด้านบนจึงจะดูได้ (กลับเป็นโหมดเส้นแกนเองใน 5 นาที)</span>
+    {% elif e.clip_path %}
+      <video controls preload="metadata" src="/media/{{ e.id }}/clip"></video>
+      <p><a class="btn" href="/media/{{ e.id }}/clip" download>ดาวน์โหลดคลิป</a>
+      <span class="muted">ถ้าเล่นในหน้าไม่ได้ ให้ดาวน์โหลดแล้วเปิดด้วยโปรแกรมเล่นวิดีโอ</span></p>
+    {% elif e.severity != 'SYSTEM' %}<span class="muted">กำลังบันทึกคลิป (รอประมาณ 10 วินาทีหลังเหตุการณ์แล้วรีเฟรช) หรือถูกลบแล้ว</span>
+    {% endif %}
+  </div>
+</div>
+{% if e.clip_path or e.snapshot_path %}
+<form method="post" action="/events/{{ e.id }}/delete-media"
+      onsubmit="return confirm('ลบคลิปและภาพของเหตุการณ์นี้ถาวร? (ยังเก็บบันทึกวัน-เวลาเหตุการณ์ไว้ในตาราง)')">
+  <button class="btn-bad" type="submit">🗑 ลบคลิปและภาพ</button>
+</form>
+{% endif %}
+<form method="post" action="/events/{{ e.id }}/delete" style="margin-top:8px"
+      onsubmit="return confirm('ลบเหตุการณ์นี้ออกจากตารางทั้งหมด รวมคลิปและภาพ? กู้คืนไม่ได้')">
+  <button class="btn-bad" type="submit">❌ ลบเหตุการณ์ทั้งหมด (ออกจากตารางด้วย)</button>
+</form>
+<p><a class="btn" href="/events">← กลับรายการ</a></p>
+{% endblock %}

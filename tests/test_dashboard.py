@@ -1,0 +1,280 @@
+from datetime import datetime
+
+import pytest
+
+pytest.importorskip("fastapi")
+pytest.importorskip("httpx")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from yamratri.dashboard.server import create_app, dashboard_public_url, is_lan_ip, resolve_bind_host  # noqa: E402
+from yamratri.db import EventDB  # noqa: E402
+from yamratri.types import Event  # noqa: E402
+
+AUTH = ("nurse", "pw-123")
+
+
+class Status:
+    def snapshot(self):
+        return {"mode": "shadow", "updated": 1.0, "cameras": [
+            {"camera_id": "cam01", "room_name": "101", "online": True, "fps": 7.9, "infer_ms": 30.0,
+             "backend": "tensorrt-fp16", "beds": {"1": "OCCUPIED"}, "people": 1},
+            {"camera_id": "cam02", "room_name": "102", "online": False, "note": "disabled"}]}
+
+    def preview(self, cid, real=False):
+        if cid != "cam01":
+            return None
+        return b"\xff\xd8REAL" if real else b"\xff\xd8SKEL"
+
+
+@pytest.fixture()
+def env(tmp_path):
+    db = EventDB(tmp_path / "events.db")
+    e = Event(type="FALL", ts=datetime(2026, 12, 15, 2, 14, 33).timestamp(), camera_id="cam01", room_name="101",
+              bed_id="1", tags=["hip_drop"], mode="shadow")
+    snap = "events/2026-12-15/%s.jpg" % e.id
+    (tmp_path / "events" / "2026-12-15").mkdir(parents=True)
+    (tmp_path / snap).write_bytes(b"\xff\xd8fake")
+    db.insert_event(e, snapshot_path=snap)
+    db.insert_event(Event(type="CAMERA_OFFLINE", ts=e.ts + 60, camera_id="cam02", room_name="102"))
+    app = create_app(db, tmp_path, Status(), *AUTH)
+    return TestClient(app), db, e
+
+
+def test_auth_required(env):
+    client, _, _ = env
+    assert client.get("/").status_code == 401
+    assert client.get("/", auth=("nurse", "wrong")).status_code == 401
+    assert client.get("/events", auth=AUTH).status_code == 200
+
+
+def test_status_page(env):
+    client, _, _ = env
+    r = client.get("/", auth=AUTH)
+    assert r.status_code == 200
+    assert "ห้อง 101" in r.text and "มีคนนอน" in r.text and "SHADOW" in r.text
+    assert client.get("/preview/cam01.jpg", auth=AUTH).content == b"\xff\xd8SKEL"
+    assert client.get("/preview/cam02.jpg", auth=AUTH).status_code == 404
+    assert client.get("/api/status", auth=AUTH).json()["cameras"][0]["fps"] == 7.9
+
+
+def test_events_list_and_filter(env):
+    client, db, e = env
+    r = client.get("/events", auth=AUTH)
+    off_id = [x["id"] for x in db.list_events(etype="CAMERA_OFFLINE")][0]
+    assert e.id in r.text and off_id in r.text
+    r = client.get("/events?type=FALL&room=101&date_from=2026-12-15&date_to=2026-12-15", auth=AUTH)
+    assert e.id in r.text and off_id not in r.text
+    r = client.get("/events?label=true_positive", auth=AUTH)
+    assert e.id not in r.text
+
+
+def test_label_buttons(env):
+    client, db, e = env
+    page = client.get("/events/%s" % e.id, auth=AUTH)
+    assert "แจ้งถูก" in page.text and "แจ้งผิด" in page.text
+    r = client.post("/events/%s/label" % e.id, data={"label": "false_positive", "labeled_by": "พยาบาล ก",
+                                                       "note": "ญาติเดินผ่าน"}, auth=AUTH, follow_redirects=False)
+    assert r.status_code == 303
+    row = db.get_event(e.id)
+    assert row["label"] == "false_positive" and row["labeled_by"] == "พยาบาล ก" and row["note"] == "ญาติเดินผ่าน"
+    client.post("/events/%s/label" % e.id, data={"label": "true_positive"}, auth=AUTH)
+    assert db.get_event(e.id)["labeled_by"] == "nurse"  # ไม่กรอกชื่อ → ใช้ชื่อ login
+    assert client.post("/events/%s/label" % e.id, data={"label": "bogus"}, auth=AUTH).status_code == 400
+    assert client.post("/events/nope/label", data={"label": "true_positive"}, auth=AUTH).status_code == 404
+
+
+def _unlock_client(tmp_path, monkeypatch, passcode="open-sesame"):
+    monkeypatch.setenv("DASHBOARD_REAL_PASSCODE", passcode)
+    db = EventDB(tmp_path / "events.db")
+    e = Event(type="FALL", ts=datetime(2026, 12, 15, 2, 14, 33).timestamp(), camera_id="cam01", room_name="101",
+              bed_id="1", mode="shadow")
+    snap = "events/2026-12-15/%s.jpg" % e.id
+    (tmp_path / "events" / "2026-12-15").mkdir(parents=True)
+    (tmp_path / snap).write_bytes(b"\xff\xd8REALFRAME")
+    (tmp_path / snap.replace(".jpg", ".skel.jpg")).write_bytes(b"\xff\xd8SKELFRAME")
+    (tmp_path / "events" / "2026-12-15" / "clip.mp4").write_bytes(b"mp4")
+    db.insert_event(e, snapshot_path=snap, clip_path="events/2026-12-15/clip.mp4")
+    return TestClient(create_app(db, tmp_path, Status(), *AUTH)), e
+
+
+def test_media_and_traversal(env):
+    client, db, e = env
+    # ค่าเริ่มต้นคือภาพโหมดเส้นแกน — เหตุการณ์ที่ไม่มีไฟล์ .skel.jpg จะไม่แสดงภาพจริงแทน
+    assert client.get("/media/%s/snapshot" % e.id, auth=AUTH).status_code == 404
+    assert client.get("/media/%s/clip" % e.id, auth=AUTH).status_code == 403    # คลิปเป็นภาพจริง ต้องปลดล็อก
+    db.update_paths(e.id, snapshot_path="../../etc/passwd")
+    assert client.get("/media/%s/snapshot" % e.id, auth=AUTH).status_code == 404
+
+
+def test_default_is_skeleton_and_real_needs_unlock(tmp_path, monkeypatch):
+    client, e = _unlock_client(tmp_path, monkeypatch)
+    assert client.get("/preview/cam01.jpg", auth=AUTH).content == b"\xff\xd8SKEL"
+    assert client.get("/preview/cam01.jpg?real=1", auth=AUTH).status_code == 403
+    assert client.get("/media/%s/snapshot" % e.id, auth=AUTH).content == b"\xff\xd8SKELFRAME"
+    assert client.get("/media/%s/snapshot?real=1" % e.id, auth=AUTH).status_code == 403
+    assert client.get("/media/%s/clip" % e.id, auth=AUTH).status_code == 403
+    page = client.get("/", auth=AUTH)
+    assert "โหมดเส้นแกน" in page.text and "real=1" not in page.text
+
+
+def test_unlock_wrong_then_right_then_lock(tmp_path, monkeypatch):
+    client, e = _unlock_client(tmp_path, monkeypatch)
+    r = client.post("/unlock", data={"passcode": "nope", "next": "/"}, auth=AUTH, follow_redirects=False)
+    assert r.status_code == 303 and "unlock=bad" in r.headers["location"]
+    assert client.get("/preview/cam01.jpg?real=1", auth=AUTH).status_code == 403
+    r = client.post("/unlock", data={"passcode": "open-sesame", "next": "/"}, auth=AUTH, follow_redirects=False)
+    assert r.status_code == 303 and "yr_real" in r.headers.get("set-cookie", "")
+    assert client.get("/preview/cam01.jpg?real=1", auth=AUTH).content == b"\xff\xd8REAL"
+    assert client.get("/media/%s/snapshot?real=1" % e.id, auth=AUTH).content == b"\xff\xd8REALFRAME"
+    assert client.get("/media/%s/clip" % e.id, auth=AUTH).content == b"mp4"
+    assert "real=1" in client.get("/", auth=AUTH).text            # หน้าสถานะใช้ภาพจริงเมื่อปลดล็อก
+    client.post("/lock", data={"next": "/"}, auth=AUTH)
+    assert client.get("/preview/cam01.jpg?real=1", auth=AUTH).status_code == 403
+
+
+def test_real_mode_expires_after_5_minutes(tmp_path, monkeypatch):
+    import yamratri.dashboard.server as srv
+
+    client, _ = _unlock_client(tmp_path, monkeypatch)
+    now = [1_000_000.0]
+    monkeypatch.setattr(srv.time, "time", lambda: now[0])
+    client.post("/unlock", data={"passcode": "open-sesame"}, auth=AUTH)
+    assert client.get("/preview/cam01.jpg?real=1", auth=AUTH).status_code == 200
+    now[0] += srv.REAL_MODE_SECONDS - 1
+    assert client.get("/preview/cam01.jpg?real=1", auth=AUTH).status_code == 200
+    now[0] += 2
+    assert client.get("/preview/cam01.jpg?real=1", auth=AUTH).status_code == 403   # กลับเป็นเส้นแกนเอง
+
+
+def test_real_mode_disabled_without_passcode(tmp_path, monkeypatch):
+    client, _ = _unlock_client(tmp_path, monkeypatch, passcode="")
+    r = client.post("/unlock", data={"passcode": "", "next": "/"}, auth=AUTH, follow_redirects=False)
+    assert "unlock=disabled" in r.headers["location"]
+    assert client.get("/preview/cam01.jpg?real=1", auth=AUTH).status_code == 403
+
+
+def test_unlock_blocks_after_5_wrong_attempts(tmp_path, monkeypatch):
+    client, _ = _unlock_client(tmp_path, monkeypatch)
+    for _ in range(5):
+        client.post("/unlock", data={"passcode": "x"}, auth=AUTH)
+    r = client.post("/unlock", data={"passcode": "open-sesame"}, auth=AUTH, follow_redirects=False)
+    assert "unlock=wait" in r.headers["location"]
+
+
+def test_export_csv(env):
+    client, db, e = env
+    db.set_label(e.id, "true_positive", "n")
+    page = client.get("/export?date_from=2026-12-15&date_to=2026-12-15", auth=AUTH)
+    assert page.status_code == 200 and "101" in page.text
+    r = client.get("/export/daily.csv?date_from=2026-12-15&date_to=2026-12-15", auth=AUTH)
+    assert r.status_code == 200 and "attachment" in r.headers["content-disposition"]
+    lines = r.content.decode("utf-8-sig").strip().splitlines()
+    assert lines[0].startswith("date,room,type")
+    assert any(l.startswith("2026-12-15,101,FALL,shadow,1,1,0,0") for l in lines)
+
+
+def test_empty_password_refused(tmp_path):
+    with pytest.raises(ValueError):
+        create_app(EventDB(tmp_path / "e.db"), tmp_path, Status(), "nurse", "")
+
+
+def test_bind_lan_only(monkeypatch):
+    assert is_lan_ip("192.168.1.20") and is_lan_ip("10.0.0.5") and is_lan_ip("127.0.0.1")
+    assert not is_lan_ip("0.0.0.0") and not is_lan_ip("8.8.8.8") and not is_lan_ip("bogus")
+    monkeypatch.setenv("DASHBOARD_HOST", "8.8.8.8")
+    with pytest.raises(ValueError):
+        resolve_bind_host()
+    monkeypatch.setenv("DASHBOARD_HOST", "0.0.0.0")
+    with pytest.raises(ValueError):
+        resolve_bind_host()
+    monkeypatch.setenv("DASHBOARD_HOST", "192.168.1.20")
+    monkeypatch.setenv("DASHBOARD_PORT", "8080")
+    monkeypatch.delenv("DASHBOARD_PUBLIC_URL", raising=False)
+    assert resolve_bind_host() == "192.168.1.20"
+    assert dashboard_public_url() == "http://192.168.1.20:8080"
+
+
+def test_red_alarm_banner_for_recent_unconfirmed_fall(tmp_path):
+    import time as _t
+    db = EventDB(tmp_path / "events.db")
+    e = Event(type="FALL", ts=_t.time() - 60, camera_id="cam01", room_name="101", bed_id="3",
+              tags=["from_bed"], mode="shadow")
+    db.insert_event(e)
+    client = TestClient(create_app(db, tmp_path, Status(), *AUTH))
+    r = client.get("/", auth=AUTH)
+    assert "เหตุการณ์ฉุกเฉิน" in r.text and "ผู้ป่วยจากเตียง" in r.text and e.id in r.text
+    client.post("/events/%s/label" % e.id, data={"label": "true_positive", "labeled_by": "พยาบาล A"}, auth=AUTH)
+    assert "เหตุการณ์ฉุกเฉิน" not in client.get("/", auth=AUTH).text
+    assert "บันทึกการล้ม" in client.get("/events?type=FALL", auth=AUTH).text
+
+
+def test_status_page_lists_only_critical(env):
+    client, _, e = env
+    r = client.get("/", auth=AUTH)
+    i = r.text.index("เหตุการณ์ล้มล่าสุด")
+    section = r.text[i:]
+    assert e.id in section                      # FALL แสดง
+    assert "กล้องออฟไลน์" not in section         # SYSTEM ไม่แสดงในหน้าแรก
+
+
+def test_delete_media_keeps_record(env, tmp_path):
+    client, db, e = env
+    snap = tmp_path / ("events/2026-12-15/%s.jpg" % e.id)
+    assert snap.exists()
+    r = client.post("/events/%s/delete-media" % e.id, auth=AUTH, follow_redirects=False)
+    assert r.status_code == 303 and not snap.exists()
+    row = db.get_event(e.id)
+    assert row is not None and row["snapshot_path"] is None
+    assert client.get("/events/%s" % e.id, auth=AUTH).status_code == 200
+    assert client.post("/events/nope/delete-media", auth=AUTH).status_code == 404
+
+
+def test_delete_event_entirely(env, tmp_path):
+    client, db, e = env
+    snap = tmp_path / ("events/2026-12-15/%s.jpg" % e.id)
+    r = client.post("/events/%s/delete" % e.id, auth=AUTH, follow_redirects=False)
+    assert r.status_code == 303 and not snap.exists()
+    assert db.get_event(e.id) is None
+    assert client.get("/events/%s" % e.id, auth=AUTH).status_code == 404
+    assert client.post("/events/%s/delete" % e.id, auth=AUTH).status_code == 404
+
+
+def test_live_page_real_buttons_locked_then_unlocked(tmp_path, monkeypatch):
+    client, _ = _unlock_client(tmp_path, monkeypatch)
+    t = client.get("/live", auth=AUTH).text
+    assert 'class="rb"' in t and "🔒" in t and 'id="unlockbox"' in t       # ยังล็อก → ปุ่มขอรหัส
+    assert "REAL_ON=false" in t
+    client.post("/unlock", data={"passcode": "open-sesame", "next": "/live"}, auth=AUTH)
+    t = client.get("/live", auth=AUTH).text
+    assert "REAL_ON=true" in t and 'id="unlockbox"' not in t and "กลับเป็นเส้นแกนอัตโนมัติ" in t
+
+
+def test_zone_editor_requires_unlock_and_saves(tmp_path, monkeypatch):
+    import yaml
+
+    monkeypatch.setenv("DASHBOARD_REAL_PASSCODE", "open-sesame")
+    zdir = tmp_path / "zones"
+    zdir.mkdir()
+    (zdir / "cam01.yaml").write_text("camera_id: cam01\nbeds: []\nfloor: []\ndoor: []\n", encoding="utf-8")
+    db = EventDB(tmp_path / "events.db")
+    client = TestClient(create_app(db, tmp_path, Status(), *AUTH, zones_dir=zdir))
+    body = {"beds": [{"bed_id": "1", "polygon": [[0.1, 0.1], [0.5, 0.1], [0.5, 0.6]]}]}
+    assert client.post("/zones/cam01/save", json=body, auth=AUTH).status_code == 403
+    assert client.get("/zones/cam01/frame.jpg", auth=AUTH).status_code == 403
+    client.post("/unlock", data={"passcode": "open-sesame"}, auth=AUTH)
+    assert client.post("/zones/cam01/save", json={"beds": [{"polygon": [[0, 0], [2, 0], [1, 1]]}]}, auth=AUTH).status_code == 400
+    r = client.post("/zones/cam01/save", json=body, auth=AUTH)
+    assert r.status_code == 200 and r.json()["beds"] == 1
+    assert yaml.safe_load((zdir / "cam01.yaml").read_text())["beds"][0]["polygon"][2] == [0.5, 0.6]
+    assert list((tmp_path / "backup" / "zones").glob("cam01_*.yaml"))        # สำรองไฟล์เดิมก่อนทับ
+    assert "เตียง" in client.get("/zones/cam01", auth=AUTH).text
+
+
+def test_zone_suggest_endpoint(tmp_path, monkeypatch):
+    monkeypatch.setenv("DASHBOARD_REAL_PASSCODE", "x")
+    (tmp_path / "zones_proposed").mkdir()
+    (tmp_path / "zones_proposed" / "cam01_fit.json").write_text("[[[0.1,0.1],[0.4,0.1],[0.4,0.5]]]")
+    client = TestClient(create_app(EventDB(tmp_path / "e.db"), tmp_path, Status(), *AUTH))
+    assert client.get("/zones/cam01/suggest", auth=AUTH).json()["polygons"][0][2] == [0.4, 0.5]
+    assert client.get("/zones/cam02/suggest", auth=AUTH).json() == {"polygons": []}

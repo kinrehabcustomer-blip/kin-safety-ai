@@ -1,0 +1,190 @@
+"""CameraPipeline — inference → rules → recorder / DB / alerter ของกล้อง 1 ตัว.
+
+ใช้ร่วมกันทั้ง live (RTSP) และ replay (ไฟล์วิดีโอ) เพื่อให้ทดสอบด้วยเส้นทางโค้ดเดียวกัน
+"""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from typing import Any, Dict, List, Optional, Protocol
+
+import cv2
+import numpy as np
+
+from .alerter import AlertDispatcher
+from .capture import FramePacket
+from .config import Section, Zones
+from .db import EventDB
+from .overlay import annotate
+from .recorder import Recorder
+from .rules import RulesEngine
+from .skeleton_view import encode_jpeg, render_message, render_skeleton
+from .types import Detection, Event
+
+log = logging.getLogger(__name__)
+
+
+class Estimator(Protocol):
+    backend: str
+
+    def infer(self, frame: np.ndarray) -> List[Detection]: ...
+
+
+class CameraPipeline:
+    def __init__(
+        self,
+        camera_id: str,
+        room_name: str,
+        zones: Zones,
+        rules: Section,
+        estimator: Estimator,
+        recorder: Optional[Recorder] = None,
+        db: Optional[EventDB] = None,
+        dispatcher: Optional[AlertDispatcher] = None,
+        mode: str = "shadow",
+        keep_preview: bool = True,
+        collector: Optional[Any] = None,
+    ) -> None:
+        self.camera_id = camera_id
+        self.room_name = room_name
+        self.zones = zones
+        self.rules = rules
+        self.estimator = estimator
+        self.engine = RulesEngine(camera_id, room_name, zones, rules)
+        self.recorder = recorder
+        self.db = db
+        self.dispatcher = dispatcher
+        self.mode = mode
+        self.keep_preview = keep_preview
+        self.collector = collector
+        self.last_seq = -1
+        self.fps = 0.0
+        self.infer_ms = 0.0
+        self.frames = 0
+        self.last_ts: Optional[float] = None
+        self.last_events: List[Event] = []
+        self.last_dets: List[Detection] = []
+        self._preview_lock = threading.Lock()
+        self._preview: Optional[np.ndarray] = None          # ภาพจริง + overlay (ดูได้เมื่อปลดล็อกเท่านั้น)
+        self._preview_skel: Optional[np.ndarray] = None     # โหมดเส้นแกน (ค่าเริ่มต้นของ dashboard)
+        self._prev_step_t: Optional[float] = None
+
+    # ---------------------------------------------------------- frames
+    def step(self, pkt: FramePacket) -> List[Event]:
+        """ประมวลผล 1 เฟรม · คืน event ที่เกิดขึ้น."""
+        self.last_seq = pkt.seq
+        t0 = time.perf_counter()
+        dets = self.estimator.infer(pkt.frame)
+        self.infer_ms = 0.9 * self.infer_ms + 0.1 * (time.perf_counter() - t0) * 1000 if self.frames else \
+            (time.perf_counter() - t0) * 1000
+        events = self.engine.process(pkt.ts, dets)
+        self.last_dets = dets
+        self.last_ts = pkt.ts
+        self.frames += 1
+
+        # fps ที่ประมวลผลได้จริง (เทียบกับเวลาของเฟรม)
+        if self._prev_step_t is not None and pkt.ts > self._prev_step_t:
+            inst = 1.0 / (pkt.ts - self._prev_step_t)
+            self.fps = inst if self.fps == 0 else 0.9 * self.fps + 0.1 * inst
+        self._prev_step_t = pkt.ts
+
+        if self.recorder is not None:
+            self.recorder.add_frame(self.camera_id, pkt.ts, pkt.frame)
+        if self.collector is not None:
+            self.collector.add(self.camera_id, pkt.ts, pkt.frame, dets, self.engine,
+                               float(self.rules.tracking.keypoint_conf))
+
+        if self.keep_preview:
+            skel = self.skeleton(pkt.frame.shape[1], pkt.frame.shape[0], dets, pkt.ts)
+            with self._preview_lock:
+                self._preview = pkt.frame        # อ้างอิงเฟรมล่าสุด — วาด overlay เมื่อมีคนปลดล็อกขอดูเท่านั้น
+                self._preview_skel = skel
+        for e in events:
+            snap = self.annotate(pkt.frame, dets, pkt.ts, highlight=e.track_id, header_extra=e.type)
+            skel_snap = self.skeleton(pkt.frame.shape[1], pkt.frame.shape[0], dets, pkt.ts,
+                                      highlight=e.track_id, event_label=e.type_th)
+            self.handle_event(e, snap, skel_snap)
+        self.last_events = events
+        return events
+
+    def annotate(self, frame: np.ndarray, dets: List[Detection], ts: float,
+                 highlight: Optional[int] = None, header_extra: str = "") -> np.ndarray:
+        header = "%s room %s  %.1f fps  %s" % (self.camera_id, self.room_name, self.fps, header_extra)
+        return annotate(frame, dets, self.zones, self.engine.bed_status(), self.engine.track_flags(),
+                        header=header, ts=ts, kp_conf=float(self.rules.tracking.keypoint_conf), highlight=highlight)
+
+    def skeleton(self, w: int, h: int, dets: List[Detection], ts: float, highlight: Optional[int] = None,
+                 event_label: str = "") -> np.ndarray:
+        """ภาพโหมดเส้นแกน (พื้นดำ) — ขัดข้อง → จอดำพร้อมข้อความ ไม่สลับไปภาพจริงเอง."""
+        try:
+            return render_skeleton(w, h, dets, self.zones, self.engine.bed_status(), self.engine.track_levels(ts),
+                                   ts=ts, room=self.room_name, kp_conf=float(self.rules.tracking.keypoint_conf),
+                                   highlight=highlight, event_label=event_label)
+        except Exception:  # noqa: BLE001
+            log.exception("[%s] skeleton view failed", self.camera_id)
+            return render_message(w, h, "โหมดเส้นแกนขัดข้อง — ไม่แสดงภาพ", ts)
+
+    def set_zones(self, zones: Zones) -> None:
+        """โหลดโซนเตียงใหม่ระหว่างรัน (สร้าง RulesEngine ใหม่ — สถานะ track เริ่มใหม่)."""
+        self.engine = RulesEngine(self.camera_id, self.room_name, zones, self.rules)
+        self.zones = zones
+
+    def raw_jpeg(self, quality: int = 80) -> Optional[bytes]:
+        """เฟรมจริงล่าสุดไม่มี overlay — ใช้กับหน้าวาดกรอบเตียงเท่านั้น (ต้องปลดล็อกภาพจริง)."""
+        with self._preview_lock:
+            frame = self._preview
+        return encode_jpeg(frame, quality) if frame is not None else None
+
+    def preview_jpeg(self, quality: int = 70, real: bool = False) -> Optional[bytes]:
+        """ค่าเริ่มต้น = โหมดเส้นแกน · ``real=True`` (ต้องผ่านการปลดล็อกที่ dashboard) = ภาพจริง + overlay."""
+        with self._preview_lock:
+            skel, frame = self._preview_skel, self._preview
+        if real:
+            if frame is None:
+                return None
+            img = self.annotate(frame, self.last_dets, self.last_ts or 0.0)
+        else:
+            img = skel
+        if img is None:
+            return None
+        return encode_jpeg(img, quality)
+
+    # ---------------------------------------------------------- events
+    def handle_event(self, e: Event, snapshot: Optional[np.ndarray], skel_snapshot: Optional[np.ndarray] = None) -> None:
+        e.mode = self.mode
+        snap_rel = None
+        if self.recorder is not None:
+            snap_rel, _ = self.recorder.trigger(e, snapshot)
+            if snap_rel and skel_snapshot is not None:
+                self.recorder.save_skeleton(snap_rel, skel_snapshot)
+        if self.db is not None:
+            self.db.insert_event(e, snapshot_path=snap_rel)
+        log.info("EVENT %s %s cam=%s room=%s bed=%s conf=%.2f tags=%s suppress=%s",
+                 e.id, e.type, e.camera_id, e.room_name, e.bed_id, e.confidence, e.tags, e.suppress_alert)
+        if self.dispatcher is not None:
+            self.dispatcher.submit(e)
+
+    def system_event(self, etype: str, ts: Optional[float] = None) -> Event:
+        """event ระดับระบบ (กล้องออฟไลน์/กลับมา) — ไม่มีคลิป."""
+        e = Event(type=etype, ts=ts or time.time(), camera_id=self.camera_id, room_name=self.room_name)
+        e.mode = self.mode
+        if self.db is not None:
+            self.db.insert_event(e)
+        log.warning("SYSTEM EVENT %s cam=%s room=%s", etype, self.camera_id, self.room_name)
+        if self.dispatcher is not None:
+            self.dispatcher.submit(e)
+        return e
+
+    def status(self) -> Dict[str, Any]:
+        return {
+            "camera_id": self.camera_id,
+            "room_name": self.room_name,
+            "fps": round(self.fps, 2),
+            "infer_ms": round(self.infer_ms, 1),
+            "backend": getattr(self.estimator, "backend", "?"),
+            "beds": self.engine.bed_status(),
+            "people": len(self.last_dets),
+            "last_frame_ts": self.last_ts,
+            "risks": self.engine.risk_summary(),
+        }

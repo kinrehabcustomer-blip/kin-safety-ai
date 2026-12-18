@@ -1,0 +1,71 @@
+"""M3 acceptance: event → snapshot + คลิป + แถวใน DB + ส่ง (live) / ไม่ส่ง (shadow)."""
+import time
+from datetime import datetime
+
+import numpy as np
+import pytest
+
+from synth import lerp, person
+from test_alerter import FakeSession
+from yamratri.alerter import AlertDispatcher, LineAlerter, ShadowAlerter
+from yamratri.capture import FramePacket
+from yamratri.config import load_rules, parse_zones
+from yamratri.db import EventDB
+from yamratri.pipeline import CameraPipeline
+from yamratri.recorder import Recorder
+
+ZONES = parse_zones({"beds": [{"bed_id": "1", "polygon": [[0.3, 0.35], [0.65, 0.35], [0.65, 0.7], [0.3, 0.7]]}]}, "c")
+
+
+class Est:
+    backend = "scripted"
+
+    def __init__(self):
+        self.t = 0.0
+
+    def infer(self, frame):
+        t = self.t
+        spot = (0.15, 0.55)
+        down = (0.15, 0.55 + 100 / 480)
+        if t < 3:
+            return [person(3, spot, "standing")]
+        if t < 3.5:
+            return [person(3, lerp(spot, down, (t - 3) / 0.5), "standing" if t < 3.25 else "lying")]
+        return [person(3, down, "lying")]
+
+
+def _run(tmp_path, mode, alerter):
+    rules = load_rules()
+    db = EventDB(tmp_path / "events.db")
+    rec = Recorder(tmp_path, db, pre_seconds=2, post_seconds=2)
+    disp = AlertDispatcher([alerter], dashboard_url="http://10.0.0.5:8080",
+                           on_result=lambda e, ok: db.mark_sent(e.id, ok), sleep=lambda s: None)
+    est = Est()
+    pipe = CameraPipeline("c", "101", ZONES, rules, est, rec, db, disp, mode)
+    t0 = datetime(2026, 12, 15, 2, 0).timestamp()
+    frame = np.zeros((480, 640, 3), np.uint8)
+    for i in range(int(12 * 8)):
+        est.t = i / 8
+        pipe.step(FramePacket(frame, t0 + est.t, i + 1))
+    rec.close()
+    disp.close()
+    return db
+
+
+@pytest.mark.parametrize("mode", ["shadow", "live"])
+def test_event_flow(tmp_path, mode):
+    session = FakeSession([200] * 5)
+    alerter = LineAlerter("T", "G", session=session) if mode == "live" else ShadowAlerter()
+    db = _run(tmp_path, mode, alerter)
+    rows = db.list_events()
+    assert len(rows) == 1
+    r = rows[0]
+    assert r["type"] == "FALL" and r["mode"] == mode
+    assert (tmp_path / r["snapshot_path"]).exists()
+    assert r["clip_path"] and (tmp_path / r["clip_path"]).stat().st_size > 0
+    if mode == "live":
+        assert r["sent"] is True
+        text = session.calls[0][1]["messages"][0]["text"]
+        assert text.startswith("[CRITICAL] ล้ม · ห้อง 101") and "http://10.0.0.5:8080/events/" in text
+    else:
+        assert r["sent"] is False

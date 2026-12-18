@@ -1,0 +1,58 @@
+# รายการกล้อง — id ตรงกับเลข channel ของ NVR Dahua (192.168.1.155)
+# rtsp_url_env = ชื่อตัวแปรใน .env ที่เก็บ RTSP URL (ห้ามใส่ URL จริงในไฟล์นี้)
+# ใช้ substream · room_name ชั่วคราว = CHn → แก้เป็นชื่อห้องจริงก่อนเปิด live (ชื่อนี้ไปอยู่ในข้อความ LINE)
+cameras:
+  - id: cam01
+    room_name: "101"
+    rtsp_url_env: RTSP_CAM01
+    enabled: true
+    fps_target: 3
+
+  - id: cam02
+    room_name: "CH2"
+    rtsp_url_env: RTSP_CAM02
+    enabled: true
+    fps_target: 3
+
+  - id: cam03
+    room_name: "CH3"
+    rtsp_url_env: RTSP_CAM03
+    enabled: true
+    fps_target: 3
+
+  - id: cam04
+    room_name: "CH4"
+    rtsp_url_env: RTSP_CAM04
+    enabled: true
+    fps_target: 3
+
+  - id: cam05
+    room_name: "CH5"
+    rtsp_url_env: RTSP_CAM05
+    enabled: true
+    fps_target: 3
+
+  - id: cam06
+    room_name: "CH6"
+    rtsp_url_env: RTSP_CAM06
+    enabled: true
+    fps_target: 3
+
+  - id: cam07
+    room_name: "CH7"
+    rtsp_url_env: RTSP_CAM07
+    enabled: true
+    fps_target: 3
+
+  - id: cam08
+    room_name: "CH8"
+    rtsp_url_env: RTSP_CAM08
+    enabled: true
+    fps_target: 3
+
+  - id: cam09
+    room_name: "CH9"
+    rtsp_url_env: RTSP_CAM09
+    enabled: true
+    fps_target: 3
+

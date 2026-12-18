@@ -1,0 +1,490 @@
+"""Dashboard (REQUIREMENTS ข้อ 4.8) — สถานะกล้อง, รายการ event, ปุ่มแจ้งถูก/แจ้งผิด, export CSV.
+
+- Basic auth (DASHBOARD_USER / DASHBOARD_PASSWORD ใน .env) — ไม่มีรหัส = ไม่เปิด dashboard
+- bind เฉพาะ IP วง LAN (private) — ปฏิเสธ 0.0.0.0 และ public IP
+- รันในโปรเซสเดียวกับ main (thread) หรือแยก: ``python -m yamratri.dashboard``
+"""
+from __future__ import annotations
+
+import csv
+import io
+import ipaddress
+import json
+import logging
+import os
+import secrets
+import socket
+import threading
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Dict, Optional, Protocol
+
+from fastapi import Depends, FastAPI, Form, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.templating import Jinja2Templates
+
+from ..config import CONFIG_DIR, Bed, Zones, load_zones, save_zones
+from ..db import LABELS, EventDB
+from ..types import SEVERITY, TAG_TH, TYPE_TH
+
+log = logging.getLogger(__name__)
+
+TEMPLATES_DIR = Path(__file__).parent / "templates"
+REAL_MODE_SECONDS = 300      # โหมดภาพจริงกลับเป็นเส้นแกนเองหลังเท่านี้
+
+
+def _skel_rel(rel: Optional[str]) -> Optional[str]:
+    if not rel:
+        return rel
+    return rel[:-4] + ".skel.jpg" if rel.endswith(".jpg") else rel + ".skel.jpg"
+
+
+class StatusProvider(Protocol):
+    def snapshot(self) -> Dict[str, Any]: ...
+
+    def preview(self, camera_id: str, real: bool = False) -> Optional[bytes]: ...
+
+
+class FileStatus:
+    """อ่านสถานะจาก data/status.json (ใช้เมื่อรัน dashboard แยกโปรเซส)."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def snapshot(self) -> Dict[str, Any]:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {"mode": "?", "cameras": [], "updated": None, "note": "status.json not found — main not running?"}
+        if data.get("updated") and time.time() - data["updated"] > 30:
+            data["stale"] = True
+        return data
+
+    def preview(self, camera_id: str, real: bool = False) -> Optional[bytes]:
+        return None
+
+
+# ---------------------------------------------------------------- network
+
+def detect_lan_ip() -> Optional[str]:
+    """หา IP วง LAN ของเครื่อง (ไม่ส่ง packet ออกจริง — แค่ให้ OS เลือก interface)."""
+    for target in ("10.255.255.255", "192.168.255.255", "172.31.255.255"):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect((target, 1))
+                ip = s.getsockname()[0]
+            if ip and is_lan_ip(ip):
+                return ip
+        except OSError:
+            continue
+    return None
+
+
+def is_lan_ip(ip: str) -> bool:
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return (a.is_private or a.is_loopback) and not a.is_unspecified
+
+
+def resolve_bind_host() -> str:
+    host = (os.environ.get("DASHBOARD_HOST") or "").strip()
+    if not host:
+        host = detect_lan_ip() or "127.0.0.1"
+    if not is_lan_ip(host):
+        raise ValueError("DASHBOARD_HOST=%s is not a private LAN IP — refusing to bind (ห้ามเปิดออกอินเทอร์เน็ต)" % host)
+    return host
+
+
+def dashboard_port() -> int:
+    try:
+        return int(os.environ.get("DASHBOARD_PORT") or 8080)
+    except ValueError:
+        return 8080
+
+
+def dashboard_public_url() -> Optional[str]:
+    """URL ที่ใส่ในข้อความ LINE (ลิงก์ใน LAN)."""
+    url = (os.environ.get("DASHBOARD_PUBLIC_URL") or "").strip()
+    if url:
+        return url.rstrip("/")
+    try:
+        return "http://%s:%d" % (resolve_bind_host(), dashboard_port())
+    except ValueError:
+        return None
+
+
+# ---------------------------------------------------------------- app
+
+def _fmt_ts(ts: Optional[float], fmt: str = "%Y-%m-%d %H:%M:%S") -> str:
+    return datetime.fromtimestamp(ts).strftime(fmt) if ts else "-"
+
+
+def create_app(
+    db: EventDB,
+    data_dir: Path,
+    status: StatusProvider,
+    user: str,
+    password: str,
+    zones_dir: Optional[Path] = None,
+) -> FastAPI:
+    if not password:
+        raise ValueError("DASHBOARD_PASSWORD is empty")
+    app = FastAPI(title="YamRatri", docs_url=None, redoc_url=None, openapi_url=None)
+    templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+    templates.env.filters["ts"] = _fmt_ts
+    templates.env.globals.update(TYPE_TH=TYPE_TH, TAG_TH=TAG_TH, SEVERITY=SEVERITY)
+    security = HTTPBasic(realm="YamRatri")
+    data_root = Path(data_dir).resolve()
+
+    # ---- โหมดภาพจริง: ปิดเป็นค่าเริ่มต้น · ต้องใส่รหัสเฉพาะผู้มีสิทธิ์ · กลับเป็นเส้นแกนเองใน REAL_MODE_SECONDS
+    real_passcode = (os.environ.get("DASHBOARD_REAL_PASSCODE") or "").strip()
+    unlocked: Dict[str, float] = {}          # token → เวลาหมดอายุ
+    fail = {"n": 0, "until": 0.0}
+
+    def real_left(request: Request) -> float:
+        now = time.time()
+        for k in [k for k, v in unlocked.items() if v <= now]:
+            unlocked.pop(k, None)
+        return max(0.0, unlocked.get(request.cookies.get("yr_real", ""), 0.0) - now)
+
+    def real_ok(request: Request) -> bool:
+        return bool(real_passcode) and real_left(request) > 0
+
+    def auth(creds: HTTPBasicCredentials = Depends(security)) -> str:
+        ok_user = secrets.compare_digest(creds.username.encode(), user.encode())
+        ok_pass = secrets.compare_digest(creds.password.encode(), password.encode())
+        if not (ok_user and ok_pass):
+            raise HTTPException(401, "unauthorized", headers={"WWW-Authenticate": 'Basic realm="YamRatri"'})
+        return creds.username
+
+    def render(request: Request, name: str, **ctx: Any) -> HTMLResponse:
+        ctx.setdefault("mode", status.snapshot().get("mode", "?"))
+        ctx.setdefault("real_enabled", bool(real_passcode))
+        ctx.setdefault("real_on", real_ok(request))
+        ctx.setdefault("real_left_min", int(real_left(request) // 60) + 1 if real_ok(request) else 0)
+        ctx.setdefault("unlock_err", request.query_params.get("unlock") or "")
+        try:
+            return templates.TemplateResponse(request, name, ctx)
+        except TypeError:  # starlette เก่า
+            ctx["request"] = request
+            return templates.TemplateResponse(name, ctx)
+
+    def safe_file(rel: Optional[str]) -> Path:
+        if not rel:
+            raise HTTPException(404, "file not available (ลบตาม retention แล้ว หรือยังบันทึกไม่เสร็จ)")
+        p = (data_root / rel).resolve()
+        if data_root not in p.parents or not p.is_file():
+            raise HTTPException(404, "file not found")
+        return p
+
+    # ---------------- pages
+    @app.get("/", response_class=HTMLResponse)
+    def index(request: Request, _u: str = Depends(auth)):
+        snap = status.snapshot()
+        today = datetime.now().strftime("%Y-%m-%d")
+        # หน้าแรกแสดงเฉพาะ CRITICAL (ล้ม / นอนบนพื้น) · เหตุการณ์อื่นดูได้ที่ /events
+        recent = (db.list_events(etype="FALL", limit=10) + db.list_events(etype="ON_FLOOR", limit=10))
+        recent = sorted(recent, key=lambda e: float(e["ts"]), reverse=True)[:10]
+        now = time.time()
+        active = [e for e in db.list_events(limit=50, label="none")
+                  if e.get("severity", SEVERITY.get(e.get("type"), "")) == "CRITICAL" and now - float(e["ts"]) <= 15 * 60]
+        return render(request, "status.html", snap=snap, recent=recent, today=today, now=now, active=active)
+
+    @app.post("/unlock")
+    def unlock(request: Request, passcode: str = Form(""), next: str = Form("/"),  # noqa: A002
+               user_name: str = Depends(auth)):
+        dest = next if (next.startswith("/") and not next.startswith("//")) else "/"
+        sep = "&" if "?" in dest else "?"
+        now = time.time()
+        if not real_passcode:
+            return RedirectResponse(dest + sep + "unlock=disabled", status_code=303)
+        if now < fail["until"]:
+            return RedirectResponse(dest + sep + "unlock=wait", status_code=303)
+        if not secrets.compare_digest(passcode.encode(), real_passcode.encode()):
+            fail["n"] += 1
+            if fail["n"] >= 5:
+                fail["n"], fail["until"] = 0, now + 60
+            log.warning("REAL-IMAGE MODE: wrong passcode by %s", user_name)
+            return RedirectResponse(dest + sep + "unlock=bad", status_code=303)
+        fail["n"] = 0
+        token = secrets.token_urlsafe(24)
+        unlocked[token] = now + REAL_MODE_SECONDS
+        log.warning("REAL-IMAGE MODE unlocked by %s for %d s", user_name, REAL_MODE_SECONDS)
+        resp = RedirectResponse(dest, status_code=303)
+        resp.set_cookie("yr_real", token, max_age=REAL_MODE_SECONDS, httponly=True, samesite="strict")
+        return resp
+
+    @app.post("/lock")
+    def lock(request: Request, next: str = Form("/"), user_name: str = Depends(auth)):  # noqa: A002
+        unlocked.pop(request.cookies.get("yr_real", ""), None)
+        log.info("REAL-IMAGE MODE locked by %s", user_name)
+        dest = next if (next.startswith("/") and not next.startswith("//")) else "/"
+        resp = RedirectResponse(dest, status_code=303)
+        resp.delete_cookie("yr_real")
+        return resp
+
+    # ---------------- วาดกรอบเตียงใหม่ (ต้องปลดล็อกภาพจริง — ภาพจริงแสดงที่เบราว์เซอร์ผู้ใช้เท่านั้น)
+    zdir = Path(zones_dir) if zones_dir else CONFIG_DIR / "zones"
+
+    def _cam_ids() -> list:
+        return sorted(c.get("camera_id") for c in (status.snapshot().get("cameras") or []) if c.get("camera_id"))
+
+    @app.get("/zones", response_class=HTMLResponse)
+    def zones_index(request: Request, _u: str = Depends(auth)):
+        return render(request, "zones.html", cams=_cam_ids(), cam="")
+
+    @app.get("/zones/{camera_id}", response_class=HTMLResponse)
+    def zones_edit(request: Request, camera_id: str, _u: str = Depends(auth)):
+        if camera_id not in _cam_ids():
+            raise HTTPException(404, "unknown camera")
+        beds = [{"bed_id": b.bed_id, "polygon": b.polygon} for b in load_zones(camera_id, zdir).beds]
+        return render(request, "zones.html", cams=_cam_ids(), cam=camera_id, beds_json=json.dumps(beds))
+
+    @app.get("/zones/{camera_id}/suggest")
+    def zones_suggest(camera_id: str, _u: str = Depends(auth)):
+        """กรอบที่เสนอจากตำแหน่งที่คนนอนจริงในไฟล์ poses (tools/fit_beds.py) — ไม่มีภาพ, ใช้เป็นตัวช่วยเท่านั้น."""
+        f = data_root / "zones_proposed" / ("%s_fit.json" % camera_id)
+        try:
+            return JSONResponse({"polygons": json.loads(f.read_text())} if f.is_file() else {"polygons": []})
+        except ValueError:
+            return JSONResponse({"polygons": []})
+
+    @app.get("/zones/{camera_id}/frame.jpg")
+    def zones_frame(request: Request, camera_id: str, _u: str = Depends(auth)):
+        if not real_ok(request):
+            raise HTTPException(403, "ต้องปลดล็อกภาพจริงก่อน")
+        fn = getattr(status, "raw_frame", None)
+        jpg = fn(camera_id) if fn else None
+        if jpg is None:
+            raise HTTPException(404, "no frame")
+        return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    @app.post("/zones/{camera_id}/save")
+    async def zones_save(request: Request, camera_id: str, user_name: str = Depends(auth)):
+        if not real_ok(request):
+            raise HTTPException(403, "ต้องปลดล็อกภาพจริงก่อน")
+        if camera_id not in _cam_ids():
+            raise HTTPException(404, "unknown camera")
+        try:
+            body = await request.json()
+            beds = []
+            for i, b in enumerate(body.get("beds") or []):
+                poly = [(float(x), float(y)) for x, y in b["polygon"]]
+                if len(poly) < 3 or any(not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0) for x, y in poly):
+                    raise ValueError("polygon %d invalid" % (i + 1))
+                beds.append(Bed(bed_id=str(b.get("bed_id") or i + 1)[:16], polygon=poly))
+        except (ValueError, KeyError, TypeError) as exc:
+            raise HTTPException(400, "bad zones: %s" % exc)
+        old = load_zones(camera_id, zdir)
+        bak = data_root / "backup" / "zones"
+        bak.mkdir(parents=True, exist_ok=True)
+        src = zdir / ("%s.yaml" % camera_id)
+        if src.exists():
+            (bak / ("%s_%s.yaml" % (camera_id, datetime.now().strftime("%Y%m%d_%H%M%S")))).write_bytes(src.read_bytes())
+        save_zones(Zones(camera_id=camera_id, beds=beds, floor=old.floor, door=old.door), zdir)
+        fn = getattr(status, "reload_zones", None)
+        applied = bool(fn(camera_id)) if fn else False
+        log.warning("ZONES updated for %s by %s (%d beds, applied_live=%s)", camera_id, user_name, len(beds), applied)
+        return JSONResponse({"ok": True, "beds": len(beds), "applied_live": applied})
+
+    @app.get("/live", response_class=HTMLResponse)
+    def live(request: Request, _u: str = Depends(auth)):
+        cams = [c.get("camera_id") for c in (status.snapshot().get("cameras") or []) if c.get("camera_id")]
+        return render(request, "live.html", cams=sorted(cams))
+
+    @app.get("/preview/{camera_id}.jpg")
+    def preview(request: Request, camera_id: str, real: int = 0, _u: str = Depends(auth)):
+        if real and not real_ok(request):
+            raise HTTPException(403, "ภาพจริงต้องปลดล็อกด้วยรหัสก่อน")
+        jpg = status.preview(camera_id, real=bool(real))
+        if jpg is None:
+            raise HTTPException(404, "no preview")
+        return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    @app.get("/events", response_class=HTMLResponse)
+    def events(
+        request: Request,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        room: Optional[str] = None,
+        type: Optional[str] = None,  # noqa: A002
+        label: Optional[str] = None,
+        page: int = 1,
+        _u: str = Depends(auth),
+    ):
+        per = 50
+        page = max(1, page)
+        rows = db.list_events(date_from or None, date_to or None, room or None, type or None, None, label or None,
+                              limit=per + 1, offset=(page - 1) * per)
+        filters = dict(date_from=date_from or "", date_to=date_to or "", room=room or "", type=type or "",
+                       label=label or "")
+        return render(request, "events.html", rows=rows[:per], has_next=len(rows) > per, page=page,
+                      filters=filters, rooms=db.distinct("room_name"), types=list(TYPE_TH.keys()))
+
+    @app.get("/events/{event_id}", response_class=HTMLResponse)
+    def event_detail(request: Request, event_id: str, user_name: str = Depends(auth)):
+        ev = db.get_event(event_id)
+        if ev is None:
+            raise HTTPException(404, "event not found")
+        return render(request, "event.html", e=ev, user_name=user_name)
+
+    @app.post("/events/{event_id}/label")
+    def set_label(
+        event_id: str,
+        label: str = Form(...),
+        labeled_by: str = Form(""),
+        note: str = Form(""),
+        user_name: str = Depends(auth),
+    ):
+        if label not in LABELS + ("clear",):
+            raise HTTPException(400, "invalid label")
+        by = (labeled_by or "").strip()[:80] or user_name
+        ok = db.set_label(event_id, None if label == "clear" else label, by, (note or "").strip()[:500] or None)
+        if not ok:
+            raise HTTPException(404, "event not found")
+        log.info("label %s → %s by %s", event_id, label, by)
+        return RedirectResponse("/events/%s?saved=1" % event_id, status_code=303)
+
+    @app.post("/events/{event_id}/delete-media")
+    def delete_media(event_id: str, user_name: str = Depends(auth)):
+        """ลบคลิป + ภาพของเหตุการณ์ (เก็บแถวบันทึกวัน-เวลาไว้เป็นหลักฐาน)."""
+        ev = db.get_event(event_id)
+        if ev is None:
+            raise HTTPException(404, "event not found")
+        removed = 0
+        for key in ("clip_path", "snapshot_path"):
+            rel = ev.get(key)
+            if not rel:
+                continue
+            for victim in ((rel, _skel_rel(rel)) if key == "snapshot_path" else (rel,)):
+                p = (data_root / victim).resolve()
+                if data_root in p.parents and p.is_file():
+                    p.unlink()
+                    removed += 1
+        db.clear_media(event_id)
+        log.warning("media deleted for event %s (%d files) by %s", event_id, removed, user_name)
+        return RedirectResponse("/events/%s?deleted=1" % event_id, status_code=303)
+
+    @app.post("/events/{event_id}/delete")
+    def delete_event(event_id: str, user_name: str = Depends(auth)):
+        """ลบเหตุการณ์ทั้งแถว + ไฟล์คลิป/ภาพ (กู้คืนไม่ได้)."""
+        ev = db.get_event(event_id)
+        if ev is None:
+            raise HTTPException(404, "event not found")
+        for key in ("clip_path", "snapshot_path"):
+            rel = ev.get(key)
+            if rel:
+                for victim in ((rel, _skel_rel(rel)) if key == "snapshot_path" else (rel,)):
+                    p = (data_root / victim).resolve()
+                    if data_root in p.parents and p.is_file():
+                        p.unlink()
+        db.delete_event(event_id)
+        log.warning("event %s (%s %s %s) deleted entirely by %s", event_id, ev.get("type"), ev.get("room_name"),
+                    ev.get("ts"), user_name)
+        return RedirectResponse("/events?deleted=1", status_code=303)
+
+    @app.get("/media/{event_id}/snapshot")
+    def media_snapshot(request: Request, event_id: str, real: int = 0, _u: str = Depends(auth)):
+        ev = db.get_event(event_id) or {}
+        rel = ev.get("snapshot_path")
+        if real:
+            if not real_ok(request):
+                raise HTTPException(403, "ภาพจริงต้องปลดล็อกด้วยรหัสก่อน")
+            return FileResponse(str(safe_file(rel)), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+        # ค่าเริ่มต้น = ภาพโหมดเส้นแกน (เหตุการณ์เก่าก่อนมีโหมดนี้จะไม่มีภาพ)
+        return FileResponse(str(safe_file(_skel_rel(rel))), media_type="image/jpeg")
+
+    @app.get("/media/{event_id}/clip")
+    def media_clip(request: Request, event_id: str, _u: str = Depends(auth)):
+        if not real_ok(request):
+            raise HTTPException(403, "คลิปเป็นภาพจริง — ต้องปลดล็อกด้วยรหัสก่อน")
+        ev = db.get_event(event_id) or {}
+        return FileResponse(str(safe_file(ev.get("clip_path"))), media_type="video/mp4",
+                            filename="%s.mp4" % event_id)
+
+    @app.get("/export", response_class=HTMLResponse)
+    def export_page(request: Request, date_from: Optional[str] = None, date_to: Optional[str] = None,
+                    _u: str = Depends(auth)):
+        if not date_from:
+            date_from = (datetime.now() - timedelta(days=13)).strftime("%Y-%m-%d")
+        if not date_to:
+            date_to = datetime.now().strftime("%Y-%m-%d")
+        rows = db.daily_summary(date_from, date_to)
+        return render(request, "export.html", rows=rows, date_from=date_from, date_to=date_to)
+
+    @app.get("/export/daily.csv")
+    def export_csv(date_from: Optional[str] = None, date_to: Optional[str] = None, _u: str = Depends(auth)):
+        rows = db.daily_summary(date_from or None, date_to or None)
+        buf = io.StringIO()
+        buf.write("﻿")  # BOM ให้ Excel อ่านภาษาไทยถูก
+        w = csv.writer(buf)
+        w.writerow(["date", "room", "type", "mode", "total", "true_positive", "false_positive", "unlabeled", "sent"])
+        for r in rows:
+            w.writerow([r["day"], r["room_name"], r["type"], r["mode"], r["total"], r["true_positive"],
+                        r["false_positive"], r["unlabeled"], r["sent"]])
+        name = "yamratri_daily_%s_%s.csv" % (date_from or "all", date_to or "all")
+        return Response(buf.getvalue().encode("utf-8"), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": 'attachment; filename="%s"' % name})
+
+    @app.get("/api/status")
+    def api_status(_u: str = Depends(auth)):
+        return JSONResponse(status.snapshot())
+
+    return app
+
+
+# ---------------------------------------------------------------- run
+
+def _credentials() -> Optional[tuple]:
+    user = (os.environ.get("DASHBOARD_USER") or "nurse").strip()
+    password = (os.environ.get("DASHBOARD_PASSWORD") or "").strip()
+    if not password:
+        log.error("DASHBOARD_PASSWORD is empty in .env — dashboard NOT started")
+        return None
+    return user, password
+
+
+def start_dashboard_thread(db: EventDB, data_dir: Path, status: StatusProvider) -> Optional[threading.Thread]:
+    """เปิด dashboard ใน thread ของโปรเซส main (ใช้สถานะสด + preview ได้)."""
+    creds = _credentials()
+    if creds is None:
+        return None
+    try:
+        host = resolve_bind_host()
+    except ValueError as ex:
+        log.error("%s", ex)
+        return None
+    import uvicorn
+
+    app = create_app(db, data_dir, status, creds[0], creds[1])
+    config = uvicorn.Config(app, host=host, port=dashboard_port(), log_level="warning", access_log=False)
+    server = uvicorn.Server(config)
+    server.install_signal_handlers = lambda: None  # type: ignore[assignment]  # main จัดการ signal เอง
+    t = threading.Thread(target=server.run, name="dashboard", daemon=True)
+    t.start()
+    log.info("dashboard: http://%s:%d (LAN only, basic auth user=%s)", host, dashboard_port(), creds[0])
+    return t
+
+
+def main() -> int:
+    """รัน dashboard แยกโปรเซส: python -m yamratri.dashboard"""
+    from ..config import DATA_DIR, PROJECT_ROOT, load_env
+    from ..health import setup_logging
+
+    load_env()
+    setup_logging(PROJECT_ROOT / "logs")
+    creds = _credentials()
+    if creds is None:
+        return 1
+    host = resolve_bind_host()
+    import uvicorn
+
+    db = EventDB(DATA_DIR / "events.db")
+    app = create_app(db, DATA_DIR, FileStatus(DATA_DIR / "status.json"), creds[0], creds[1])
+    log.info("dashboard (standalone): http://%s:%d", host, dashboard_port())
+    uvicorn.run(app, host=host, port=dashboard_port(), log_level="warning", access_log=False)
+    return 0

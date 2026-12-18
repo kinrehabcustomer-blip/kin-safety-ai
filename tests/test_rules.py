@@ -1,0 +1,434 @@
+"""Unit test rules engine ด้วยลำดับ keypoint สังเคราะห์ (REQUIREMENTS ข้อ 7).
+
+ทุก test ใช้ threshold จาก config/rules.yaml จริง
+"""
+from __future__ import annotations
+
+import copy
+from datetime import datetime
+
+import pytest
+
+from synth import Sim, lerp, person
+from yamratri.config import load_rules, parse_zones
+from yamratri.rules import RulesEngine, in_time_window
+
+ZONES = parse_zones(
+    {
+        "beds": [{"bed_id": "1", "polygon": [[0.30, 0.35], [0.65, 0.35], [0.65, 0.70], [0.30, 0.70]]}],
+        "floor": [[[0.0, 0.40], [1.0, 0.40], [1.0, 1.0], [0.0, 1.0]]],
+        "door": [[[0.85, 0.10], [1.0, 0.10], [1.0, 0.60], [0.85, 0.60]]],
+    },
+    "test",
+)
+
+IN_BED = (0.47, 0.52)
+NIGHT = datetime(2026, 12, 15, 2, 0, 0).timestamp()
+DAY = datetime(2026, 12, 15, 14, 0, 0).timestamp()
+
+
+@pytest.fixture()
+def rules():
+    return load_rules()
+
+
+def make(rules, start=NIGHT):
+    eng = RulesEngine("test", "101", ZONES, rules)
+    return eng, Sim(eng, start, fps=8.0)
+
+
+def occupy(sim, tid=1, seconds=15.0, pose="lying"):
+    sim.run(seconds, lambda t: [person(tid, IN_BED, pose)])
+
+
+# ------------------------------------------------------------------ time window
+
+def test_time_window_crosses_midnight():
+    assert in_time_window(datetime(2026, 1, 1, 23, 0).timestamp(), "20:00", "06:00")
+    assert in_time_window(datetime(2026, 1, 1, 2, 0).timestamp(), "20:00", "06:00")
+    assert not in_time_window(datetime(2026, 1, 1, 14, 0).timestamp(), "20:00", "06:00")
+    assert in_time_window(datetime(2026, 1, 1, 14, 0).timestamp(), "08:00", "18:00")
+
+
+# ------------------------------------------------------------------ A. occupancy
+
+def test_bed_becomes_occupied_after_occupy_seconds(rules):
+    eng, sim = make(rules)
+    sim.run(rules.bed.occupy_seconds - 1, lambda t: [person(1, IN_BED, "lying")])
+    assert eng.bed_status()["1"] == "VACANT"
+    sim.run(2, lambda t: [person(1, IN_BED, "lying")])
+    assert eng.bed_status()["1"] == "OCCUPIED"
+
+
+def test_occupancy_held_when_person_not_detected(rules):
+    eng, sim = make(rules)
+    occupy(sim)
+    sim.run(20 * 60, lambda t: [])  # ห่มผ้ามิด 20 นาที
+    assert eng.bed_status()["1"] == "OCCUPIED"
+    sim.run(11 * 60, lambda t: [])  # รวม 31 นาที > hold 30
+    assert eng.bed_status()["1"] == "VACANT"
+
+
+# ------------------------------------------------------------------ B. bed exit
+
+def _walk_out(t):
+    # ลุกนั่ง → ยืนข้างเตียง → เดินออกห่าง
+    if t < 1.0:
+        return [person(1, IN_BED, "sitting_bed")]
+    return [person(1, lerp((0.47, 0.72), (0.40, 0.92), (t - 1.0) / 2.0), "standing")]
+
+
+def test_bed_exit_detected(rules):
+    eng, sim = make(rules)
+    occupy(sim)
+    t0 = sim.ts
+    sim.run(10, _walk_out)
+    assert sim.types() == ["BED_EXIT"]
+    ev = sim.events[0]
+    assert ev.severity == "WARNING" and ev.bed_id == "1" and ev.room_name == "101"
+    assert "assisted" not in ev.tags and not ev.suppress_alert
+    # latency: ออกนอกขอบ (หลัง t=1s) + bed_exit_seconds + ไม่เกิน 1 วินาที
+    assert ev.ts - t0 <= 1.0 + rules.bed_exit.bed_exit_seconds + 1.0
+    assert eng.bed_status()["1"] == "VACANT"
+
+
+def test_bed_exit_not_reported_outside_window(rules):
+    eng, sim = make(rules, start=DAY)
+    occupy(sim)
+    sim.run(10, _walk_out)
+    assert sim.types() == []
+    assert eng.bed_status()["1"] == "VACANT"
+
+
+def test_walk_past_bed_from_door_is_ignored(rules):
+    eng, sim = make(rules)
+    # เตียงว่าง — คนเดินจากประตูผ่านเตียง (สะโพกผ่าน polygon ราว 2 วินาที) ออกไปอีกฝั่ง
+    sim.run(8, lambda t: [person(2, lerp((0.92, 0.45), (0.05, 0.60), t / 8.0), "standing")])
+    assert sim.types() == []
+
+
+def test_walk_past_occupied_bed_is_ignored(rules):
+    eng, sim = make(rules)
+    occupy(sim)
+    # ผู้ป่วยยังนอนอยู่ + พยาบาลเดินจากประตูผ่านเตียงแล้วออกไป
+    sim.run(8, lambda t: [person(1, IN_BED, "lying"),
+                          person(2, lerp((0.92, 0.45), (0.05, 0.85), t / 8.0), "standing")])
+    sim.run(10, lambda t: [person(1, IN_BED, "lying")])
+    assert sim.types() == []
+    assert eng.bed_status()["1"] == "OCCUPIED"
+
+
+def test_sit_on_bed_edge_then_lie_back(rules):
+    eng, sim = make(rules)
+    occupy(sim)
+    edge = (0.47, 0.72)  # เลยขอบล่าง 0.02 < margin 0.05
+    sim.run(10, lambda t: [person(1, edge, "sitting_bed")])
+    sim.run(10, lambda t: [person(1, IN_BED, "lying")])
+    # นั่งห้อยขาที่ขอบเตียงนาน → เตือน "เสี่ยงตกเตียง" แต่ไม่ใช่ "ลุกจากเตียง"
+    assert sim.types() == ["BED_EDGE_RISK"]
+    assert eng.bed_status()["1"] == "OCCUPIED"
+
+
+def test_new_track_at_bed_edge_after_blanket(rules):
+    """ห่มผ้ามิด (ตรวจไม่เจอ) แล้วลุก → track ใหม่เกิดที่ขอบเตียง แล้วเดินออก."""
+    eng, sim = make(rules)
+    occupy(sim)
+    sim.run(5 * 60, lambda t: [])
+    sim.run(10, lambda t: [person(7, lerp((0.66, 0.60), (0.80, 0.90), t / 2.0), "standing")])
+    assert sim.types() == ["BED_EXIT"]
+    assert sim.events[0].track_id == 7
+
+
+def test_new_track_at_bed_edge_sits_then_lies_back(rules):
+    eng, sim = make(rules)
+    occupy(sim)
+    sim.run(60, lambda t: [])
+    sim.run(6, lambda t: [person(7, (0.47, 0.72), "sitting_bed")])
+    sim.run(10, lambda t: [person(7, IN_BED, "lying")])
+    assert "BED_EXIT" not in sim.types()
+
+
+def test_new_track_at_edge_after_hold_expired_is_ignored(rules):
+    eng, sim = make(rules)
+    occupy(sim)
+    sim.run(31 * 60, lambda t: [])
+    sim.run(10, lambda t: [person(7, lerp((0.66, 0.60), (0.80, 0.90), t / 2.0), "standing")])
+    assert sim.types() == []
+
+
+def test_nurse_appearing_beside_visible_patient_is_not_patient(rules):
+    eng, sim = make(rules)
+    occupy(sim)
+    # พยาบาลโผล่ข้างเตียง (ไม่ได้มาจาก door เพราะกล้องไม่เห็นประตู) ขณะผู้ป่วยยังนอนให้เห็น แล้วเดินออก
+    sim.run(10, lambda t: [person(1, IN_BED, "lying"),
+                           person(9, lerp((0.67, 0.60), (0.20, 0.90), t / 3.0), "standing")])
+    assert sim.types() == []
+
+
+def test_assisted_bed_exit_is_tagged_and_suppressed(rules):
+    eng, sim = make(rules)
+    occupy(sim)
+    nurse_pos = (0.75, 0.80)
+    sim.run(3, lambda t: [person(1, IN_BED, "lying"),
+                          person(2, lerp((0.92, 0.45), nurse_pos, t / 3.0), "standing")])
+    sim.run(10, lambda t: _walk_out(t) + [person(2, nurse_pos, "standing")])
+    assert sim.types() == ["BED_EXIT"]
+    ev = sim.events[0]
+    assert "assisted" in ev.tags and ev.suppress_alert
+
+
+def test_assisted_not_suppressed_when_config_false(rules):
+    r = copy.deepcopy(rules)
+    r["bed_exit"]["suppress_assisted"] = False
+    eng, sim = make(r)
+    occupy(sim)
+    sim.run(4, lambda t: [person(1, IN_BED, "lying"), person(2, (0.72, 0.62), "standing")])
+    sim.run(10, lambda t: _walk_out(t) + [person(2, (0.72, 0.62), "standing")])
+    ev = sim.first("BED_EXIT")
+    assert ev is not None and "assisted" in ev.tags and not ev.suppress_alert
+
+
+def test_patient_leaves_view_quickly_still_detected(rules):
+    """ลุกแล้วเดินพ้นกล้องก่อนครบ bed_exit_seconds → ยังต้องแจ้ง."""
+    eng, sim = make(rules)
+    occupy(sim)
+    sim.run(2, lambda t: [person(1, (0.47, 0.85), "standing")])
+    sim.run(8, lambda t: [])
+    assert sim.types() == ["BED_EXIT"]
+
+
+# ------------------------------------------------------------------ C. fall
+
+FLOOR_SPOT = (0.15, 0.55)
+
+
+def _fall_seq(t, tid=3):
+    """ยืน 3s → ล้มภายใน 0.5s → นอนบนพื้น."""
+    lying_hip = (FLOOR_SPOT[0], FLOOR_SPOT[1] + 0.5 * 200 / 480)
+    if t < 3.0:
+        return [person(tid, FLOOR_SPOT, "standing")]
+    if t < 3.5:
+        p = lerp(FLOOR_SPOT, lying_hip, (t - 3.0) / 0.5)
+        return [person(tid, p, "standing" if t < 3.25 else "lying")]
+    return [person(tid, lying_hip, "lying")]
+
+
+def test_fall_confirmed(rules):
+    eng, sim = make(rules)
+    t0 = sim.ts
+    sim.run(10, _fall_seq)
+    assert sim.types() == ["FALL"]
+    ev = sim.events[0]
+    assert ev.severity == "CRITICAL"
+    assert "hip_drop" in ev.tags
+    # ล้มที่ t≈3.25 → ยืนยันหลัง fall_confirm_seconds (+ เผื่อ 1s)
+    assert ev.ts - t0 <= 3.25 + rules.fall.fall_confirm_seconds + 1.0
+
+
+def test_fall_works_in_daytime_too(rules):
+    eng, sim = make(rules, start=DAY)
+    sim.run(10, _fall_seq)
+    assert sim.types() == ["FALL"]
+
+
+def test_fall_repeat_while_still_on_floor_then_recover(rules):
+    eng, sim = make(rules)
+    sim.run(10, _fall_seq)
+    lying_hip = (FLOOR_SPOT[0], FLOOR_SPOT[1] + 0.5 * 200 / 480)
+    sim.run(rules.alert.repeat_minutes * 60 + 5, lambda t: [person(3, lying_hip, "lying")])
+    assert sim.types() == ["FALL", "FALL"]
+    assert sim.events[1].repeat and "repeat" in sim.events[1].tags
+    # ลุกขึ้นยืน → ไม่ส่งซ้ำอีก
+    sim.run(rules.alert.repeat_minutes * 60 + 5, lambda t: [person(3, FLOOR_SPOT, "standing")])
+    assert sim.types() == ["FALL", "FALL"]
+
+
+def test_on_floor_without_seeing_fall(rules):
+    """เจอคนนอนอยู่บนพื้นแล้ว (keypoint มองไม่ชัด — กลางคืน IR) → ON_FLOOR หลัง on_floor_seconds."""
+    eng, sim = make(rules)
+    spot = (0.15, 0.85)
+    sim.run(rules.fall.on_floor_seconds - 1, lambda t: [person(4, spot, "lying", kp_conf=0.1)])
+    assert sim.types() == []
+    sim.run(3, lambda t: [person(4, spot, "lying", kp_conf=0.1)])
+    assert sim.types() == ["ON_FLOOR"]
+    assert sim.events[0].severity == "CRITICAL"
+
+
+def test_lying_person_with_keypoints_found_on_floor(rules):
+    """เจอคนนอนบนพื้น (เห็น keypoint ชัด): มุมลำตัว + aspect = 2/3 → FALL ภายในไม่กี่วินาที."""
+    eng, sim = make(rules)
+    sim.run(6, lambda t: [person(4, (0.15, 0.85), "lying")])
+    assert sim.types() == ["FALL"]
+
+
+def test_lying_in_bed_is_not_fall(rules):
+    eng, sim = make(rules)
+    sim.run(60, lambda t: [person(1, IN_BED, "lying")])
+    assert sim.types() == []
+
+
+def test_sit_down_on_floor_slowly(rules):
+    eng, sim = make(rules)
+    sit_hip = (FLOOR_SPOT[0], FLOOR_SPOT[1] + 0.45 * 200 / 480)
+
+    def seq(t):
+        if t < 2:
+            return [person(5, FLOOR_SPOT, "standing")]
+        if t < 6:  # ค่อยๆ นั่งลง 4 วินาที
+            return [person(5, lerp(FLOOR_SPOT, sit_hip, (t - 2) / 4), "standing")]
+        return [person(5, sit_hip, "sitting_floor")]
+
+    sim.run(30, seq)
+    assert sim.types() == []
+
+
+def test_bend_to_pick_up_object(rules):
+    eng, sim = make(rules)
+
+    def seq(t):
+        if 2 <= t < 6:
+            return [person(6, FLOOR_SPOT, "bending")]
+        return [person(6, FLOOR_SPOT, "standing")]
+
+    sim.run(12, seq)
+    assert sim.types() == []
+
+
+def test_keypoint_flicker_does_not_fake_drop(rules):
+    """keypoint สะโพกหาย/กลับมาสลับกัน (fallback = ขอบล่าง bbox) ต้องไม่นับเป็นการตก."""
+    eng, sim = make(rules)
+    sim.run(10, lambda t: [person(6, FLOOR_SPOT, "standing", kp_conf=0.9 if int(t * 8) % 2 else 0.1)])
+    assert sim.types() == []
+
+
+# ------------------------------------------------------------------ D. cooldown
+
+def test_cooldown_per_camera_and_type(rules):
+    eng, sim = make(rules)
+    sim.run(10, lambda t: _fall_seq(t, tid=3) + _fall_seq(t, tid=8))
+    assert sim.types() == ["FALL"]
+    # หลัง cooldown ล้มอีกครั้ง (คนใหม่) → แจ้งได้
+    sim.run(rules.alert.cooldown_seconds, lambda t: [])
+    sim.run(10, lambda t: _fall_seq(t, tid=11))
+    assert sim.types() == ["FALL", "FALL"]
+
+
+# ------------------------------------------------------------------ ใครล้ม (ผู้ป่วย / คนจากประตู / ไม่ทราบ)
+
+def test_fall_by_patient_from_bed_is_tagged(rules):
+    """ผู้ป่วยนอนเตียง 1 → ลุกออก → ล้ม: event ต้องติด from_bed และ bed_id = เตียงเดิม."""
+    eng, sim = make(rules, start=DAY)
+    occupy(sim)
+    sim.run(4, lambda t: [person(1, lerp((0.47, 0.72), FLOOR_SPOT, t / 3.0), "standing")])
+    sim.run(10, lambda t: _fall_seq(t, tid=1))
+    falls = [e for e in sim.events if e.type == "FALL"]
+    assert falls and "from_bed" in falls[0].tags and falls[0].bed_id == "1"
+    assert "PATIENT-bed1" in eng.track_flags()[1]
+
+
+def test_fall_by_unknown_person_is_tagged(rules):
+    eng, sim = make(rules)
+    sim.run(10, _fall_seq)
+    assert "unknown_person" in sim.events[0].tags and "from_bed" not in sim.events[0].tags
+
+
+# ------------------------------------------------------------------ E/F/G. บทบาท · ผู้ช่วยพยุง · เสี่ยงตกเตียง
+
+LEGS_OUT = (0.47, 0.60)   # สะโพกอยู่ในเตียง ขาห้อยลงเลยขอบล่าง (y=0.70)
+
+
+def test_bed_occupant_is_patient_and_walker_is_caregiver(rules):
+    eng, sim = make(rules)
+    occupy(sim)
+    sim.run(8, lambda t: [person(1, IN_BED, "lying"),
+                          person(9, lerp((0.10, 0.90), (0.20, 0.85), t / 8.0), "standing")])
+    assert eng.tracks[1].role == "patient"
+    assert eng.tracks[9].role == "caregiver"
+    assert "CAREGIVER" in eng.track_flags()[9]
+
+
+def test_far_visitor_does_not_suppress_bed_exit(rules):
+    """มีคนอื่นอยู่ในห้องแต่ไม่ได้ใกล้ผู้ป่วย → ไม่ถือว่าช่วยพยุง ต้องแจ้งเตือนตามปกติ."""
+    eng, sim = make(rules)
+    occupy(sim)
+    sim.run(12, lambda t: _walk_out(t) + [person(9, (0.08, 0.30), "standing")])
+    ev = sim.first("BED_EXIT")
+    assert ev is not None and not ev.suppress_alert and "assisted" not in ev.tags
+    assert "others_present" in ev.tags
+
+
+def test_legs_over_edge_raises_risk_once(rules):
+    eng, sim = make(rules)
+    occupy(sim)
+    sim.run(12, lambda t: [person(1, LEGS_OUT, "legs_hanging")])
+    assert sim.types() == ["BED_EDGE_RISK"]
+    ev = sim.events[0]
+    assert ev.severity == "WARNING" and ev.bed_id == "1" and "legs_over_edge" in ev.tags
+    assert "EDGE-RISK" in eng.track_flags()[1]
+
+
+def test_lying_with_legs_in_bed_is_no_risk(rules):
+    eng, sim = make(rules)
+    occupy(sim)
+    sim.run(60, lambda t: [person(1, IN_BED, "lying")])
+    assert sim.types() == []
+
+
+def test_brief_leg_over_edge_is_ignored(rules):
+    eng, sim = make(rules)
+    occupy(sim)
+    sim.run(2, lambda t: [person(1, LEGS_OUT, "legs_hanging")])
+    sim.run(10, lambda t: [person(1, IN_BED, "lying")])
+    assert sim.types() == []
+
+
+def test_edge_risk_not_raised_while_caregiver_assists(rules):
+    eng, sim = make(rules)
+    occupy(sim)
+    sim.run(14, lambda t: [person(1, LEGS_OUT, "legs_hanging"), person(2, (0.55, 0.62), "standing")])
+    assert "BED_EDGE_RISK" not in sim.types()
+
+
+def test_edge_risk_only_in_night_window(rules):
+    eng, sim = make(rules, start=DAY)
+    occupy(sim)
+    sim.run(12, lambda t: [person(1, LEGS_OUT, "legs_hanging")])
+    assert sim.types() == []
+
+
+def test_edge_risk_restless_tag(rules):
+    eng, sim = make(rules)
+    occupy(sim)
+
+    def kick(t):
+        d = person(1, LEGS_OUT, "legs_hanging")
+        swing = 25 if int(t * 4) % 2 else -25
+        kps = [list(k) for k in d.keypoints]
+        for i in (13, 14, 15, 16):
+            kps[i][0] += swing
+        d.keypoints = [tuple(k) for k in kps]
+        return [d]
+    sim.run(12, kick)
+    ev = sim.first("BED_EDGE_RISK")
+    assert ev is not None and "restless" in ev.tags
+
+
+def test_assisted_slow_lowering_to_floor_is_recorded_not_alerted(rules):
+    eng, sim = make(rules)
+    occupy(sim)
+    pat = (0.40, 0.85)
+    # ผู้ป่วยลุกมายืนติดผู้ดูแล แล้วนอนบนพื้นช้าๆ (ไม่มี hip drop เร็ว) โดยผู้ดูแลยืนข้างๆ
+    sim.run(6, lambda t: [person(1, lerp((0.47, 0.72), pat, t / 3.0), "standing"), person(2, (0.46, 0.85), "standing")])
+    sim.run(20, lambda t: [person(1, pat, "lying"), person(2, (0.46, 0.85), "standing")])
+    falls = [e for e in sim.events if e.type in ("FALL", "ON_FLOOR")]
+    assert falls and all(e.suppress_alert and "assisted" in e.tags for e in falls)
+
+
+def test_unassisted_floor_fall_still_alerts(rules):
+    eng, sim = make(rules)
+    occupy(sim)
+    pat = (0.40, 0.85)
+    sim.run(4, lambda t: [person(1, lerp((0.47, 0.72), pat, t / 3.0), "standing")])
+    sim.run(20, lambda t: [person(1, pat, "lying")])
+    falls = [e for e in sim.events if e.type in ("FALL", "ON_FLOOR")]
+    assert falls and not any(e.suppress_alert for e in falls)

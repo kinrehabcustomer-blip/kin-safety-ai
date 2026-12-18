@@ -1,0 +1,26 @@
+# systemd unit ของยามราตรี — ติดตั้งด้วย: sudo bash deploy/install.sh
+# (__DIR__ / __USER__ ถูกแทนที่อัตโนมัติโดย install.sh)
+[Unit]
+Description=YamRatri - AI bed-exit / fall alert (kin-safety-ai)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=__USER__
+WorkingDirectory=__DIR__
+Environment=PYTHONUNBUFFERED=1
+ExecStart=__DIR__/.venv/bin/python -m yamratri.main
+# main loop ต้องส่ง WATCHDOG=1 อย่างน้อยทุก 120s (ตรงกับ health.watchdog_stall_seconds) ไม่งั้น systemd restart
+WatchdogSec=120
+Restart=always
+RestartSec=10
+# ครั้งแรกอาจต้อง export TensorRT engine หลายนาที (READY=1 ส่งหลังโหลดโมเดลเสร็จ)
+TimeoutStartSec=1800
+TimeoutStopSec=60
+KillSignal=SIGTERM
+
+[Install]
+WantedBy=multi-user.target
