@@ -1,13 +1,165 @@
-<!doctype html><html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ยามราตรี (YamRatri) — ตัวอย่างโหมดเส้นแกน</title>
-<style>body{font-family:'Noto Sans Thai',system-ui,sans-serif;background:#0d1117;color:#e6edf3;margin:0;padding:24px;max-width:1100px;margin:auto}
-h1{margin:0 0 4px}.sub{color:#9aa4af;margin-bottom:18px}.note{background:#1c2430;border-left:4px solid #ffc107;padding:10px 14px;border-radius:6px;margin:14px 0}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}figure{margin:0;background:#000;border:1px solid #2a3340;border-radius:8px;overflow:hidden}
-figure img{width:100%;display:block}figcaption{padding:8px 10px;font-size:.92em;color:#c9d1d9}</style></head><body>
-<h1>🛡 ยามราตรี (YamRatri)</h1>
-<div class="sub">ระบบกล้องเฝ้าระวังผู้สูงอายุกลางคืน ประมวลผลบนอุปกรณ์ในอาคาร (NVIDIA Jetson) — ตัวอย่างหน้าจอ "โหมดเส้นแกนร่างกาย"</div>
-<div class="note"><b>ภาพทั้งหมดในหน้านี้เป็นคนจำลอง ไม่ใช่ข้อมูลจริง</b> · หน้าจอแจ้งเตือนไม่แสดงภาพจริง (ไม่เห็นใบหน้า ผิวหนัง เสื้อผ้า หรือห้อง) แสดงเฉพาะเส้นแกนร่างกายและกรอบเตียงบนพื้นดำ ·
-กล้อง/เครื่องบันทึกยังบันทึกวิดีโอตามปกติ และการดูภาพจริงต้องใช้รหัสของผู้มีสิทธิ์ (หมดอายุใน 5 นาที)</div>
-<div class="grid"><figure><img src="demo/normal.jpg" alt="ปกติ"><figcaption><b>ปกติ</b><br>ผู้ป่วยนอนบนเตียง — สีฟ้า</figcaption></figure><figure><img src="demo/watch.jpg" alt="เฝ้าระวัง"><figcaption><b>เฝ้าระวัง</b><br>ลุกนั่งบนเตียง — สีเหลือง</figcaption></figure><figure><img src="demo/warn.jpg" alt="เตือน"><figcaption><b>เตือน</b><br>ขาพ้นขอบเตียง / กำลังปีนออก — สีส้ม (กล่อง "เสี่ยงตกเตียง")</figcaption></figure><figure><img src="demo/urgent.jpg" alt="เตือนด่วน"><figcaption><b>เตือนด่วน</b><br>นอนอยู่บนพื้น / ล้ม — สีแดง</figcaption></figure><figure><img src="demo/assist.jpg" alt="ผู้ดูแลช่วยพยุง"><figcaption><b>ผู้ดูแลช่วยพยุง</b><br>ผู้ดูแล (สีเทา) อยู่ใกล้ผู้ป่วย — ไม่นับเป็นการตกเตียง</figcaption></figure><figure><img src="demo/nobody.jpg" alt="มองไม่เห็นคน"><figcaption><b>มองไม่เห็นคน</b><br>ไม่เจอคน — ขึ้นว่า "มองไม่เห็นคน" ไม่ขึ้นว่า "ปกติ"</figcaption></figure></div>
-<div class="note">สี: ฟ้า = ปกติ · เหลือง = เฝ้าระวัง · ส้ม = เตือน · แดง = เตือนด่วน · เทา = คนนอกเตียง (เช่น ผู้ดูแล)</div>
-</body></html>
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>ยามราตรี (YamRatri) แดชบอร์ดตัวอย่าง</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bai+Jamjuree:wght@600;700&family=IBM+Plex+Sans+Thai:wght@400;600;700&display=swap">
+<style>
+:root{color-scheme:light;--bg:#fff;--pan:#f3f4fa;--pan2:#e3e5f3;--line:#d9dbea;--ink:#1f2140;--soft:#555978;--l1:#f9c4a6;--l2:#f08a5d;--l3:#c23820;--t1:#ffeadd;--t2:#ffd2ba;--t3:#c23820;--sun:#fff1c9;--foc:#4d4fb3;--bar:#a4a9d6;--dark:#1f2140}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.65 "IBM Plex Sans Thai","Leelawadee UI","Noto Sans Thai","Thonburi",sans-serif}
+h1,h2,h3,.brand{font-family:"Bai Jamjuree","IBM Plex Sans Thai","Leelawadee UI",sans-serif;line-height:1.35;margin:0;text-wrap:balance}
+h1{font-size:clamp(28px,3.4vw,42px)}h2{font-size:23px;margin-bottom:12px}h3{font-size:20px}
+p{margin:0}.soft{color:var(--soft)}
+button,input,select{font:inherit;color:inherit}
+button{min-height:44px;border:0;border-radius:6px;padding:8px 18px;cursor:pointer;background:var(--pan2);font-weight:600}
+button:hover{filter:brightness(1.12)}:focus-visible{outline:3px solid var(--foc);outline-offset:2px}
+.app{display:grid;grid-template-columns:232px 1fr;min-height:100vh}
+.rail{background:#fff;border-right:1px solid var(--line);padding:26px 14px;display:flex;flex-direction:column;gap:4px;position:sticky;top:0;height:100vh}
+.brand{font-size:22px;font-weight:700;padding:0 12px 20px}
+.rail nav{display:flex;flex-direction:column;gap:4px}
+.rail nav a{display:flex;align-items:center;gap:12px;min-height:48px;padding:0 12px;border-radius:6px;color:var(--soft);text-decoration:none}
+.rail nav a[aria-current]{background:var(--pan2);color:var(--ink);font-weight:600}
+.rail svg{width:22px;height:22px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.conn{margin-top:auto;padding:14px 12px 0;font-size:15px;line-height:1.5}
+.conn b{display:block}.conn button{margin-top:10px;width:100%;font-size:16px}
+main{padding:30px clamp(16px,3vw,44px) 60px;max-width:1320px;width:100%}
+.top{display:flex;flex-wrap:wrap;gap:8px 32px;justify-content:space-between;align-items:baseline;margin-bottom:24px}
+#clock{font-size:19px;color:var(--soft);font-variant-numeric:tabular-nums;white-space:nowrap}
+.note{background:var(--sun);color:var(--dark);padding:10px 16px;margin-bottom:22px;border-radius:4px}
+.note.bad{background:var(--l3);color:#fff;font-size:19px;font-weight:600}
+section,.gap{margin-top:38px}
+.beds{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:14px}
+.bed{background:var(--pan);border-radius:8px;padding:16px 18px 18px;display:flex;flex-direction:column;gap:4px}
+.bed svg{width:100%;max-width:210px;height:auto;display:block;margin:0 0 6px}
+.bed .s{font-size:19px}.bed small{font-size:16px;color:var(--soft)}
+.bed button{margin-top:auto}
+.lv1{background:var(--l1);color:var(--dark)}.lv2{background:var(--l2);color:var(--dark)}.lv3{background:var(--l3);color:#fff}.bed.lv1{background:var(--t1)}.bed.lv2{background:var(--t2)}
+.lv1 small,.lv2 small{color:var(--dark)}.lv3 small{color:#fff}
+.bed[class*=lv] button{background:var(--dark);color:#fff}
+.urgent{grid-column:1/-1;flex-direction:row;flex-wrap:wrap;align-items:center;gap:12px 32px;padding:22px 28px}
+.urgent svg{flex:0 1 300px;max-width:300px;margin:0}.urgent>div{flex:1 1 260px}.urgent h3{font-size:32px}.urgent .s{font-size:22px}
+.urgent button{margin:0;min-height:60px;font-size:21px;padding:10px 34px}
+.stale{opacity:.5}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:34px}
+.pan{background:var(--pan);border-radius:8px;padding:20px clamp(14px,2vw,24px)}
+.n{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;font-size:15px;font-weight:700;flex:none}
+.rows{list-style:none;margin:0;padding:0}.rows li{display:flex;gap:12px;align-items:center;padding:11px 0;border-bottom:1px solid var(--line)}
+.rows li:last-child{border:0}.rows time{width:3.4em;flex:none;font-variant-numeric:tabular-nums}.rows .b{flex:0 1 auto;min-width:3.6em}.rows .r{margin-left:auto;text-align:right;color:var(--soft);font-size:17px}
+.lanes{display:grid;grid-template-columns:auto 1fr;gap:0 16px}
+.lanes ul{list-style:none;margin:0;padding:30px 0 0;max-width:150px}.lanes li{height:48px;display:flex;align-items:center;line-height:1.25}
+.plot{overflow-x:auto}.plot>div{position:relative;min-width:600px;padding-top:30px}
+.lane{position:relative;height:48px}.lane:before{content:"";position:absolute;left:0;right:0;top:24px;border-top:1px solid var(--line)}
+.lane .n{position:absolute;top:10px;margin-left:-14px;border:0;padding:0;min-height:0}
+.night{position:absolute;top:30px;bottom:0;background:#e2e4f3;border-radius:4px}
+.ax{position:absolute;top:0;transform:translateX(-50%);font-size:15px;color:var(--soft)}.ax:first-of-type{transform:none}.ax.e{transform:translateX(-100%)}
+.key{display:flex;flex-wrap:wrap;gap:8px 24px;margin-top:16px;font-size:16px}.key span{display:flex;gap:8px;align-items:center}
+.filters{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:8px}
+select,input[type=text],input[type=password],input[type=url]{background:#fff;border:1px solid #7a7e9f;border-radius:6px;min-height:46px;padding:8px 12px;font-size:17px}
+figure{margin:0}.bars{display:grid;grid-template-columns:repeat(7,1fr);text-align:center}
+.bars div{height:170px;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;border-bottom:1px solid var(--line)}
+.bars i{width:min(46px,62%);background:var(--bar);border-radius:4px 4px 0 0}.bars .now i{background:var(--foc)}.bars em{font-style:normal;font-size:14px;line-height:1.3;color:var(--soft);padding-bottom:6px}
+.bars span{font-size:15px;color:var(--soft);padding-top:6px}
+.hb{display:grid;grid-template-columns:minmax(80px,auto) 1fr auto;gap:8px 14px;align-items:center}.hb i{height:22px;background:var(--bar);border-radius:0 4px 4px 0;min-width:2px}
+.act{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px}.pri{background:var(--dark);color:#fff}
+@media(max-width:860px){.app{display:block}.rail{position:fixed;inset:auto 0 0 0;height:auto;border:0;border-top:1px solid var(--line);z-index:5;padding:6px 6px calc(6px + env(safe-area-inset-bottom));display:block}
+.brand,.conn{display:none}.rail nav{flex-direction:row}.rail nav a{flex:1;flex-direction:column;justify-content:center;gap:2px;padding:4px 0;font-size:13px;min-height:54px}
+main{padding-top:20px;padding-bottom:110px}.beds{grid-template-columns:repeat(2,1fr)}.bed{padding:12px 14px 14px}.urgent{padding:18px}.urgent button{width:100%}}
+@media(min-width:861px){.mconn{display:none}}
+@media print{.rail,.mconn,button{display:none!important}.app{display:block}}
+
+.act2{display:flex;gap:10px;flex-wrap:wrap}.urgent .act2 button{font-size:19px}.bed[class*=lv] .alt{background:#fff;color:var(--dark)}
+.gray{color:var(--soft)}.lab{font-weight:600;white-space:nowrap}.lab.ok{color:#1c6b45}.lab.no{color:#a82c17}
+.pics{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:18px}.pics figure{background:var(--pan);border-radius:8px;overflow:hidden}
+.pics img{display:block;width:100%;aspect-ratio:4/3;background:#000;color:#fff;font-size:16px}.pics figcaption{padding:12px 16px 16px;line-height:1.5}.pics b{display:block;font-size:19px}
+.sw{display:inline-block;width:14px;height:14px;border-radius:50%;margin-right:8px;border:1px solid #7a7e9f}
+@media(max-width:860px){.rail nav a{font-size:12px}}
+</style>
+</head>
+<body>
+<div class="app">
+<div class="rail">
+  <div class="brand">ยามราตรี</div>
+  <nav id="nav" aria-label="หมวด"></nav>
+  <div class="conn"><b>หน้าตัวอย่าง</b><span class="soft">ไม่ได้ต่อกับกล้องจริง</span></div>
+</div>
+<main>
+  <p class="note"><b>ข้อมูลตัวอย่าง</b> ห้อง เหตุการณ์ และภาพทั้งหมดในเว็บนี้เป็นข้อมูลจำลอง ไม่ใช่ข้อมูลจริง</p>
+  <div class="top"><h1 id="title"></h1><span id="clock"></span></div>
+  <div id="view"></div>
+</main>
+</div>
+<script>
+{
+/* หน้าสาธารณะ: ใช้ข้อมูลจำลองเท่านั้น ห้ามใส่เหตุการณ์ ห้อง หรือภาพจริงในไฟล์นี้ */
+const $=s=>document.querySelector(s),esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const LV={1:'เสี่ยงตกเตียง',2:'ลุกจากเตียง',3:'ล้มหรือนอนบนพื้น'},LAB={ok:'แจ้งถูก',no:'แจ้งผิด','':'ยังไม่ยืนยัน'};
+const ST={normal:'ปกติ นอนบนเตียง',watch:'เฝ้าระวัง ลุกนั่งบนเตียง',edge:'ขาพ้นขอบเตียง',out:'ลุกออกจากเตียง',floor:'นอนอยู่บนพื้น',assist:'มีผู้ดูแลช่วยพยุง',nobody:'มองไม่เห็นคน'};
+const TABS=[['now','ตอนนี้','M3 18v-9M3 14h18v4M3 11h9a4 4 0 0 1 4 3'],['log','เหตุการณ์','M4 6h16M4 12h16M4 18h10'],['trend','แนวโน้ม','M4 20V10M10 20V4M16 20v-7M21 20H2'],['cam','กล้อง','M3 7h11v7H3zM14 9l6-3v9l-6-3M7 14v5'],['shift','ส่งเวร','M6 3h12v18H6zM9 8h6M9 12h6M9 16h3'],['pics','เส้นแกน','M12 7a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM12 7v7M7 10h10M12 14l-4 7M12 14l4 7']];
+const pad=n=>String(n).padStart(2,'0'),D=t=>new Date(t*1000),hm=t=>pad(D(t).getHours())+':'+pad(D(t).getMinutes()),now=()=>Date.now()/1000;
+const dm=t=>D(t).toLocaleDateString('th-TH',{day:'numeric',month:'short'}),dfull=t=>D(t).toLocaleDateString('th-TH',{weekday:'long',day:'numeric',month:'short',year:'numeric'});
+const ago=s=>s<60?'เมื่อครู่':Math.round(s/60)+' นาทีที่แล้ว',cut=()=>{const d=new Date();if(d.getHours()<8)d.setDate(d.getDate()-1);d.setHours(8,0,0,0);return d.getTime()/1000};
+const flt={room:'',lv:''};
+
+/* ข้อมูลจำลอง อ้างอิงเวลาปัจจุบัน */
+const t0=now(),c0=cut(),ROOMS=[1,2,3,4,5,6,7,8,9].map(i=>({id:i,label:'ห้อง '+i,cam:'cam0'+i,st:['normal','floor','normal','edge','assist','normal','nobody','watch','normal'][i-1]}));
+const EV=[];let seq=0;const add=(ts,room,lv,lab)=>{if(ts<t0)EV.push({id:++seq,ts,room,lv,lab})};
+[[2,21.6,2,'ok'],[6,22.4,1,'ok'],[1,23.9,2,'ok'],[4,25.2,1,'no'],[2,26.1,3,'ok'],[8,27.6,2,'ok'],[4,28.8,1,''],[9,29.3,2,'ok']].forEach(([r,h,l,b])=>add(c0-86400+(h-8)*3600,r,l,b));
+[5,4,0,8,5,6].forEach((n,d)=>{for(let k=0;k<n;k++)add(c0-86400*(d+2)+(12.5+k*1.2)*3600,[2,4,1,8,2,6,4,9][k],[2,1,2,1,k===4&&d%2?3:2,2,1,2][k],k%4===3?'no':'ok')});
+add(t0-95,2,3,'');add(t0-40,4,1,'');EV.sort((a,b)=>a.ts-b.ts);
+const OFF=[{cam:'cam07',a:c0-86400+18.2*3600,b:c0-86400+18.6*3600}];
+const name=id=>ROOMS.find(r=>r.id===id).label;
+
+function pose(st,[c,dot,fr,mat,bl]){const l=(a,b,q)=>`<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="${q}" stroke-width="7" stroke-linecap="round"/>`;
+ const man=(p,h,q=c)=>{const[s,hp,e,w,k,a]=p;return l(s,hp,q)+l(s,e,q)+l(e,w,q)+l(hp,k,q)+l(k,a,q)+`<circle cx="${h[0]}" cy="${h[1]}" r="17" fill="none" stroke="${q}" stroke-width="7"/>`+p.map(z=>`<circle cx="${z[0]}" cy="${z[1]}" r="5" fill="${dot}"/>`).join('')};
+ const sit=[[[146,98],[138,160],[172,130],[208,118],[204,140],[258,160]],[153,66]],stand=(x,q)=>man([[x-4,84],[x-6,150],[x+16,118],[x+9,148],[x+2,190],[x-4,226]],[x,50],q);
+ const bed=`<rect x="24" y="109" width="12" height="120" rx="4" fill="${fr}"/><rect x="304" y="157" width="10" height="72" rx="4" fill="${fr}"/><rect x="32" y="188" width="276" height="15" fill="${fr}"/><rect x="36" y="166" width="270" height="24" rx="6" fill="${mat}"/><path d="M43 168Q43 147 65 147L103 149Q117 152 113 168Z" fill="#fff"/>`;
+ const bk=`<path d="M153 164Q209 145 308 161V188H153Z" fill="${bl}"/>`;let f='';
+ if(st==='normal')f=man([[124,150],[182,154],[142,160],[170,158],[230,148],[286,154]],[88,138]);if(st==='watch')f=man(...sit);
+ if(st==='edge')f=man([[170,104],[206,158],[196,128],[226,142],[274,150],[334,214]],[158,70]);if(st==='out')f=stand(350);
+ if(st==='assist')f=man(...sit)+stand(350,'#6d7196');if(st==='floor')f=man([[150,246],[214,250],[172,262],[200,262],[268,240],[326,250]],[112,242]);
+ if(st==='nobody')f=`<text x="180" y="132" font-size="84" font-weight="700" fill="#555978" text-anchor="middle">?</text>`;
+ return `<svg viewBox="10 24 390 248" aria-hidden="true">${bed}${['floor','out','nobody'].includes(st)?'':bk}${f}</svg>`}
+const PAL={0:['#c4552f','#1f2140','#4a4d78','#d5d8ec','#9a9fd0'],1:['#b8321a','#1f2140','#4a4d78','#f6dccd','#9a9fd0'],2:['#9c2410','#1f2140','#4a4d78','#f3b899','#9a9fd0'],3:['#fff','#ffb79d','#4a0f05','#ffe6da','#e9785a']};
+const active=r=>EV.filter(e=>e.room===r.id&&!e.lab&&t0-e.ts<300&&e.ts>t0-300).pop();
+function tile(r){const a=active(r),l=a?a.lv:0;
+ return `<article class="bed ${a?(l===3?'urgent ':'')+'lv'+l:''}">${pose(r.st,PAL[l])}<div><h3>${r.label}</h3><p class="s">${a&&l===3?'เตือนด่วน '+ST[r.st]:a?'เตือน '+ST[r.st]:ST[r.st]}</p><small>${a?'เริ่ม '+ago(now()-a.ts):r.st==='nobody'?'ไม่นับว่าปกติ ควรไปดู':''}</small></div>${a?`<div class="act2"><button type="button" data-lab="ok" data-ev="${a.id}">แจ้งถูก</button><button type="button" class="alt" data-lab="no" data-ev="${a.id}">แจ้งผิด</button></div>`:''}</article>`}
+const row=e=>`<li><time>${hm(e.ts)}</time><span class="n lv${e.lv}">${e.lv}</span><span class="b">${name(e.room)} <span class="soft">${LV[e.lv]}</span></span><span class="r lab ${e.lab}">${LAB[e.lab]}</span></li>`;
+const list=(a,z)=>a.length?`<ul class="rows">${a.map(row).join('')}</ul>`:`<p class="soft">${z}</p>`;
+const key=`<div class="key">${[1,2,3].map(k=>`<span><b class="n lv${k}">${k}</b>${LV[k]}</span>`).join('')}</div>`;
+function lanes(ev,t1){const a=t1-86400,X=t=>(t-a)/864;let nb='',ax='';for(const o of[-1,0,1]){const d=D(a);d.setHours(0,0,0,0);const b=d.getTime()/1000+o*86400,x=Math.max(0,X(b+72000)),y=Math.min(100,X(b+108000));if(y>x)nb+=`<div class="night" style="left:${x}%;width:${y-x}%"></div>`}
+ for(let i=0;i<=24;i+=3)ax+=`<span class="ax ${i===24?'e':''}" style="left:${i/.24}%">${hm(a+i*3600)}</span>`;
+ return `<div class="lanes"><ul>${ROOMS.map(r=>`<li>${r.label}</li>`).join('')}</ul><div class="plot" tabindex="0"><div>${ax}${nb}${ROOMS.map(r=>`<div class="lane">${ev.filter(e=>e.room===r.id).map(e=>`<span class="n lv${e.lv}" style="left:${Math.min(97.5,Math.max(2.5,X(e.ts)))}%" title="${hm(e.ts)} น. ${LV[e.lv]}">${e.lv}</span>`).join('')}</div>`).join('')}</div></div></div>`}
+function bar(it){const m=Math.max(1,...it.map(i=>i[1]));return `<div class="hb">${it.map(([a,n])=>`<span>${a}</span><i style="width:${n/m*100}%"></i><b>${n}</b>`).join('')}</div>`}
+function handover(){const b=cut(),a=b-86400,e=EV.filter(x=>x.ts>=a&&x.ts<b),r=[`เหตุการณ์ ${e.length} ครั้ง ล้มหรือนอนบนพื้น ${e.filter(x=>x.lv===3).length} ครั้ง`];
+ e.filter(x=>x.lv===3).forEach(x=>r.push(`${name(x.room)} ${hm(x.ts)} น. ล้มหรือนอนบนพื้น ผลยืนยัน: ${LAB[x.lab]}`));e.filter(x=>!x.lab&&x.lv<3).forEach(x=>r.push(`${name(x.room)} ${hm(x.ts)} น. ${LV[x.lv]} ยังไม่มีคนยืนยัน`));
+ OFF.forEach(o=>r.push(`${o.cam} ออฟไลน์ ${hm(o.a)} ถึง ${hm(o.b)} น. ช่วงนั้นระบบไม่ได้เฝ้าห้องนี้`));ROOMS.forEach(x=>{const n=e.filter(y=>y.room===x.id).length;if(n>1)r.push(`${x.label} มีเหตุการณ์ ${n} ครั้ง ควรดูสาเหตุ`)});return r}
+const PICS=[['normal','ปกติ','ผู้ป่วยนอนบนเตียง','#0ff','สีฟ้า'],['watch','เฝ้าระวัง','ลุกนั่งบนเตียง','#ffdd1f','สีเหลือง'],['warn','เตือน','ขาพ้นขอบเตียง หรือกำลังปีนออก','#ff8c1a','สีส้ม'],['urgent','เตือนด่วน','นอนอยู่บนพื้น หรือล้ม','#f00','สีแดง'],['assist','ผู้ดูแลช่วยพยุง','ผู้ดูแลอยู่ใกล้ผู้ป่วย ไม่นับเป็นการตกเตียง','#a9a9a9','ผู้ดูแลเป็นสีเทา'],['nobody','มองไม่เห็นคน','ไม่เจอคน จะขึ้นว่า “มองไม่เห็นคน” ไม่ขึ้นว่า “ปกติ”','#fff','ไม่มีเส้นแกน']];
+
+const V={
+now(){const u=ROOMS.filter(active).sort((a,b)=>active(b).lv-active(a).lv),rest=ROOMS.filter(r=>!u.includes(r));
+ return [u.length?`ต้องไปดู ${u.length} ห้อง`:'ไม่มีห้องที่กำลังเตือน',`<div class="beds">${[...u,...rest].map(tile).join('')}</div><section><h2>เหตุการณ์ล่าสุด</h2><div class="pan">${list([...EV].reverse().slice(0,5),'')}</div></section>`]},
+log(){const all=EV.filter(e=>e.ts>now()-86400);let e=all;if(flt.room)e=e.filter(x=>x.room==flt.room);if(flt.lv)e=e.filter(x=>x.lv==flt.lv);
+ return [`24 ชั่วโมงล่าสุด ${all.length} เหตุการณ์`,`<div class="pan">${lanes(all,now())}${key}<p class="soft" style="margin-top:10px">แถบสีคือช่วง 20:00 ถึง 06:00 ที่เฝ้าการลุกจากเตียง ส่วนการล้มเฝ้าตลอด 24 ชั่วโมง</p></div><section><h2>รายการทั้งหมด</h2><div class="filters"><select id="fr" aria-label="เลือกห้อง"><option value="">ทุกห้อง</option>${ROOMS.map(r=>`<option value="${r.id}" ${flt.room==r.id?'selected':''}>${r.label}</option>`).join('')}</select><select id="fl" aria-label="เลือกเหตุการณ์"><option value="">ทุกเหตุการณ์</option>${[1,2,3].map(k=>`<option value="${k}" ${flt.lv==k?'selected':''}>${LV[k]}</option>`).join('')}</select></div><div class="pan">${list([...e].reverse(),'ไม่มีรายการตามที่เลือก')}</div></section>`]},
+trend(){const c=cut(),d=[];for(let i=6;i>=0;i--){const b=D(c);b.setDate(b.getDate()-i);const t=b.getTime()/1000,n=EV.filter(e=>e.ts>=t-86400&&e.ts<t).length;d.push([t,n||null])}const w=EV.filter(e=>e.ts>=c-604800&&e.ts<c),m=Math.max(1,...d.map(x=>x[1]||0)),ok=w.filter(e=>e.lab==='ok').length,no=w.filter(e=>e.lab==='no').length;
+ return [`7 วันล่าสุด ${w.length} เหตุการณ์`,`<div class="pan"><h2>จำนวนต่อรอบ 8 โมงถึง 8 โมง</h2><div class="bars">${d.map(([t,n],i)=>`<figure class="${i===6?'now':''}"><div>${n===null?'<em>ไม่มี<br>บันทึก</em>':`<b>${n}</b><i style="height:${n/m*130}px"></i>`}</div><span>${dm(t)}</span></figure>`).join('')}</div><p class="soft" style="margin-top:12px">“ไม่มีบันทึก” บอกไม่ได้ว่าไม่มีเหตุการณ์ หรือระบบไม่ได้เปิด</p></div>
+ <div class="two gap"><div class="pan"><h2>ห้องไหนเกิดบ่อย</h2>${bar(ROOMS.map(r=>[r.label,w.filter(e=>e.room===r.id).length]).filter(x=>x[1]).sort((a,b)=>b[1]-a[1]))}</div><div class="pan"><h2>ประเภทเหตุการณ์</h2>${bar([1,2,3].map(k=>[LV[k],w.filter(e=>e.lv===k).length]))}<h2 class="gap">ผลที่เจ้าหน้าที่ยืนยัน</h2>${bar([['แจ้งถูก',ok],['แจ้งผิด',no],['ยังไม่ยืนยัน',w.length-ok-no]])}</div></div>`]},
+cam(){return ['กล้องออนไลน์ครบ 9 ตัว',`<div class="beds">${ROOMS.map(r=>`<article class="bed"><h3>${r.cam}</h3><p class="s">ออนไลน์</p><small>เฝ้า${r.label}</small></article>`).join('')}</div><section><h2>ประวัติออฟไลน์</h2><div class="pan"><ul class="rows">${OFF.map(o=>`<li><time>${hm(o.a)}</time><span>${dm(o.a)} ${o.cam}</span><span class="r">ขาดไป ${Math.round((o.b-o.a)/60)} นาที</span></li>`).join('')}</ul></div></section>`]},
+shift(){const t=handover();return [`ส่งเวรเช้า ${dfull(cut())}`,`<div class="pan"><h2>${t[0]}</h2><ul class="rows">${t.slice(1).map(x=>`<li>${x}</li>`).join('')}</ul><div class="act"><button type="button" class="pri" id="copy">คัดลอกข้อความส่งเวร</button><button type="button" id="print">พิมพ์</button></div></div><p class="soft gap">ใช้ประกอบการส่งเวร ไม่ใช่ผลประเมินทางการแพทย์</p>`]},
+pics(){return ['หน้าจอแสดงเส้นแกนแทนภาพจริง',`<p style="max-width:44em;margin-bottom:22px">หน้าจอแจ้งเตือนไม่แสดงใบหน้า ผิวหนัง เสื้อผ้า หรือห้อง เห็นเฉพาะเส้นแกนร่างกายและกรอบเตียง กล้องและเครื่องบันทึกยังบันทึกวิดีโอตามปกติ การดูภาพจริงต้องใช้รหัสของผู้มีสิทธิ์ และหมดอายุใน 5 นาที</p><div class="pics">${PICS.map(([f,a,b,c,d])=>`<figure><img src="demo/${f}.jpg" alt="${a} ${b}" loading="lazy"><figcaption><b>${a}</b>${b}<br><span class="soft"><i class="sw" style="background:${c}"></i>${d}</span></figcaption></figure>`).join('')}</div><p class="soft gap">ประมวลผลบนอุปกรณ์ในอาคาร ภาพทั้งหกเป็นคนจำลอง</p>`]}
+};
+function draw(){const tab=V[location.hash.slice(1)]?location.hash.slice(1):'now',f=document.activeElement&&document.activeElement.id,pl=$('.plot'),sx=pl?pl.scrollLeft:null;
+ $('#nav').innerHTML=TABS.map(([k,t,p])=>`<a href="#${k}" ${k===tab?'aria-current="page"':''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${p}"/></svg>${t}</a>`).join('');
+ $('#clock').textContent=new Date().toLocaleString('th-TH',{weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})+' น.';
+ const[h,v]=V[tab]();$('#title').textContent=h;$('#view').innerHTML=v;const n=$('.plot');if(n)n.scrollLeft=sx===null?n.scrollWidth:sx;if(f&&$('#'+f))$('#'+f).focus()}
+document.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;
+ if(b.dataset.lab){const x=EV.find(q=>q.id==b.dataset.ev),r=ROOMS.find(q=>q.id===x.room);x.lab=b.dataset.lab;if(!active(r))r.st=x.lab==='ok'?'assist':'normal';draw()}
+ if(b.id==='print')print();if(b.id==='copy'){const t=handover();try{await navigator.clipboard.writeText('ส่งเวรเช้า '+dfull(cut())+' (ข้อมูลตัวอย่าง)\n'+t.map((l,i)=>(i?'- ':'')+l).join('\n'));b.textContent='คัดลอกแล้ว'}catch(z){b.textContent='คัดลอกไม่ได้ เบราว์เซอร์ไม่อนุญาต'}}});
+document.addEventListener('change',e=>{if(e.target.id==='fr'){flt.room=e.target.value;draw()}if(e.target.id==='fl'){flt.lv=e.target.value;draw()}});
+addEventListener('hashchange',()=>{draw();scrollTo(0,0)});draw();
+}
+</script>
+</body>
+</html>
