@@ -107,3 +107,55 @@ def test_edge_risk_message():
     m = format_message(_ev(type="BED_EDGE_RISK", tags=["legs_over_edge", "restless", "from_bed"]))
     assert m.startswith("[WARNING] เสี่ยงตกเตียง · ห้อง 101 · เตียง 2")
     assert "ขาพ้นขอบเตียง" in m and "ขยับขาถี่" in m and "ผู้ป่วย" not in m
+
+
+def _line(codes, **kw):
+    s = FakeSession(codes)
+    return s, AlertDispatcher([LineAlerter("T", "G", session=s)], sleep=lambda x: None, **kw)
+
+
+def test_only_listed_types_go_to_line_but_falls_always_do():
+    s, d = _line([200] * 5, send_types=["CAMERA_OFLINE_typo"])
+    assert d.deliver(_ev(type="BED_EXIT")) is False and d.deliver(_ev(type="NOT_RETURNED")) is False
+    assert s.calls == []
+    assert d.deliver(_ev()) is True and d.deliver(_ev(type="ON_FLOOR")) is True
+    assert len(s.calls) == 2
+    d.close()
+
+
+def test_rules_yaml_line_types_are_known_names():
+    from yamratri.config import load_rules
+    from yamratri.types import TYPE_TH
+
+    types = load_rules().alert.line_types
+    assert {"FALL", "ON_FLOOR", "CAMERA_OFFLINE"} <= set(types) <= set(TYPE_TH)
+
+
+def test_cameras_going_down_together_become_one_message_and_fall_is_not_delayed():
+    done = []
+    s, d = _line([200] * 9, send_types=["CAMERA_OFFLINE"], group_s=0.6, on_result=lambda e, ok: done.append((e.type, ok)))
+    for i in range(1, 10):
+        d.submit(_ev(type="CAMERA_OFFLINE", camera_id="cam%02d" % i, room_name="ห้อง%d" % i, bed_id=None))
+    t0 = time.time()
+    d.submit(_ev())
+    while not s.calls and time.time() - t0 < 5:
+        time.sleep(0.01)
+    assert time.time() - t0 < 0.4 and "ล้ม" in s.calls[0][1]["messages"][0]["text"]
+    while len(done) < 10 and time.time() - t0 < 5:
+        time.sleep(0.01)
+    assert len(s.calls) == 2 and done.count(("CAMERA_OFFLINE", True)) == 9
+    text = s.calls[1][1]["messages"][0]["text"]
+    assert "9 ตัว" in text and "ห้อง1" in text and "ห้อง9" in text
+    d.close()
+
+
+def test_held_camera_message_is_flushed_on_close():
+    s, d = _line([200], group_s=60)
+    d.submit(_ev(type="CAMERA_OFFLINE", bed_id=None))
+    d.close()
+    assert s.calls[0][1]["messages"][0]["text"] == "[SYSTEM] กล้องออฟไลน์ · ห้อง 101 · 02:14:33"
+
+
+def test_not_returned_message():
+    m = format_message(_ev(type="NOT_RETURNED"))
+    assert m.startswith("[WARNING] ลุกแล้วไม่กลับเตียง · ห้อง 101 · เตียง 2") and "โปรดไปดู" in m

@@ -113,6 +113,10 @@ class BedState:
     occupied: bool = False
     in_since: Optional[float] = None
     last_presence: Optional[float] = None
+    # ลุกออกไปแล้วยังไม่กลับ (None = ไม่ได้รอใคร)
+    away_since: Optional[float] = None
+    away_assisted: bool = False
+    back_s: float = 0.0                        # เวลาสะสมที่เห็นคนกลับมาอยู่บนเตียง
 
     @property
     def status(self) -> str:
@@ -141,6 +145,8 @@ class RulesEngine:
         self.beds: Dict[str, BedState] = {b.bed_id: BedState(b) for b in zones.beds}
         self._last_emit: Dict[str, float] = {}
         self._now: float = 0.0
+        self._prev_ts: Optional[float] = None
+        self._steady_since: Optional[float] = None   # เห็นภาพต่อเนื่องตั้งแต่เมื่อไร (กล้องหลุดแล้วกลับมา = เริ่มใหม่)
 
     # ---------------- public
     def bed_status(self) -> Dict[str, str]:
@@ -236,6 +242,7 @@ class RulesEngine:
                 if ev:
                     events.append(ev)
 
+        events.extend(self._check_not_returned(ts, visible))
         self._expire_tracks(ts)
         return [e for e in events if self._pass_cooldown(e)]
 
@@ -339,6 +346,7 @@ class RulesEngine:
         t.out_since = None
         bs.occupied = False
         bs.in_since = None
+        bs.away_since, bs.away_assisted, bs.back_s = ts, t.assisted(ts), 0.0
         log.info("[%s] bed %s exit by track %s", self.camera_id, bid, t.track_id)
         if not self.time_window_fn(ts,self.r.bed_exit.window_start, self.r.bed_exit.window_end):
             log.info("[%s] bed exit outside alert window — not reported", self.camera_id)
@@ -355,6 +363,43 @@ class RulesEngine:
             confidence=round(t.mean_conf, 3), tags=tags, track_id=t.track_id,
             bbox=t.det.bbox if t.det else None, suppress_alert=suppress,
         )
+
+    # ---------------- B2. ลุกแล้วไม่กลับเตียง (อาจล้มในห้องน้ำ/นอกภาพ)
+    def _check_not_returned(self, ts: float, visible: List[TrackState]) -> List[Event]:
+        dt = 0.0 if self._prev_ts is None else ts - self._prev_ts
+        self._prev_ts = ts
+        if self._steady_since is None or dt > 10.0 or dt < 0:
+            self._steady_since, dt = ts, 0.0
+        cfg = self.r.get("not_returned") or {}
+        if not cfg.get("enabled"):
+            return []
+        settle = float(self.r.bed.occupy_seconds)
+        events: List[Event] = []
+        for bid, bs in self.beds.items():
+            if bs.away_since is None:
+                continue
+            if any(point_in_polygon(t.hip, bs.bed.polygon) for t in visible):
+                bs.back_s += dt
+            if bs.back_s >= settle:
+                bs.away_since = None                 # กลับมาแล้ว
+                continue
+            if not self.time_window_fn(bs.away_since, cfg.get("window_start", "20:00"), cfg.get("window_end", "06:00")):
+                bs.away_since = None                 # ลุกนอกช่วงเวลาเฝ้า (เช่นไปทำกายภาพตอนกลางวัน) → ไม่ติดตาม
+                continue
+            if ts - bs.away_since < float(cfg.get("minutes", 15)) * 60.0:
+                continue
+            if ts - self._steady_since < 3 * settle:
+                continue                             # กล้องเพิ่งกลับมา รอดูก่อนว่าคนกลับเตียงแล้วหรือยัง
+            if any(t.patient_of == bid for t in visible):
+                continue                             # ผู้ป่วยยังอยู่ในภาพ
+            assisted = bs.away_assisted
+            bs.away_since = None                     # แจ้งครั้งเดียวต่อการลุก 1 ครั้ง
+            log.info("[%s] bed %s NOT_RETURNED", self.camera_id, bid)
+            events.append(Event(
+                type="NOT_RETURNED", ts=ts, camera_id=self.camera_id, room_name=self.room_name, bed_id=bid,
+                tags=["assisted"] if assisted else [],
+                suppress_alert=assisted and bool(self.r.bed_exit.suppress_assisted)))
+        return events
 
     def _others_present(self, t: TrackState, visible: List[TrackState]) -> bool:
         """มีคนอื่น (ไม่ใช่ track ซ้ำของคนเดียวกัน) อยู่ในภาพตอนนี้ไหม."""
@@ -532,7 +577,8 @@ class RulesEngine:
             on_floor_zone = any(point_in_polygon(t.hip, p) for p in self.zones.floor)
         else:
             on_floor_zone = True
-        floor_ok = on_floor_zone and not in_bed
+        on_rest = any(point_in_polygon(t.hip, p) for p in self.zones.rest)     # เอนบนโซฟา/เก้าอี้ ไม่ใช่ล้ม
+        floor_ok = on_floor_zone and not in_bed and not on_rest
 
         # นับเวลาค้างเฉพาะตอนอยู่นอกเตียง/ในพื้นที่ floor (นอนบนเตียงนานๆ ต้องไม่สะสมเวลา)
         gap = float(f.suspect_gap_tolerance_s)
@@ -628,9 +674,11 @@ class RulesEngine:
     def _pass_cooldown(self, e: Event) -> bool:
         if e.repeat:
             return True
-        last = self._last_emit.get(e.type)
+        # ไม่กลับเตียง: นับแยกเตียง — แจ้งครั้งเดียวต่อการลุก ถ้าถูกกลืนเพราะเตียงข้าง ๆ จะไม่แจ้งอีกเลย
+        key = "%s:%s" % (e.type, e.bed_id) if e.type == "NOT_RETURNED" else e.type
+        last = self._last_emit.get(key)
         if last is not None and e.ts - last < float(self.r.alert.cooldown_seconds):
             log.info("[%s] %s suppressed by cooldown", self.camera_id, e.type)
             return False
-        self._last_emit[e.type] = e.ts
+        self._last_emit[key] = e.ts
         return True

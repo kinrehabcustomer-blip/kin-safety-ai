@@ -35,6 +35,11 @@ alert:
   retry_count: 3                # LINE ส่งไม่สำเร็จ → ลองใหม่
   retry_delay_s: 2
   request_timeout_s: 10
+  # ชนิดที่ส่งเข้า LINE (เมื่อ MODE=live) · ชนิดอื่นยังบันทึกและดูได้ใน dashboard
+  # FALL และ ON_FLOOR ส่งเสมอ แม้ไม่อยู่ในรายการนี้
+  # เพิ่มได้: NOT_RETURNED, BED_EXIT, BED_EDGE_RISK, CAMERA_ONLINE
+  line_types: [FALL, ON_FLOOR, CAMERA_OFFLINE]
+  camera_group_seconds: 20      # กล้องดับหลายตัวภายในเวลานี้ → รวมเป็นข้อความเดียว
 
 # ---------- E. แยกบทบาท: ผู้ป่วย / ผู้ดูแล ----------
 role:
@@ -60,6 +65,13 @@ edge_risk:
   risk_seconds: 5               # ค้างในท่าเสี่ยงต่อเนื่องเท่านี้ → BED_EDGE_RISK
   clear_seconds: 5              # ออกจากท่าเสี่ยงต่อเนื่องเท่านี้ → พร้อมแจ้งรอบใหม่
   restless_motion: 0.35         # ขาขยับสะสม (× ขนาดตัว ต่อวินาที) เกินนี้ = ติด tag "restless"
+
+# ---------- G2. ลุกจากเตียงแล้วไม่กลับ (อาจล้มในห้องน้ำ/นอกภาพ) ----------
+not_returned:
+  enabled: true
+  minutes: 15                   # ลุกไปนานเท่านี้แล้วยังไม่เห็นกลับเตียง → NOT_RETURNED (ครั้งเดียวต่อการลุก)
+  window_start: "20:00"         # ติดตามเฉพาะคนที่ลุกในช่วงนี้
+  window_end: "06:00"
 
 # ---------- H. เก็บข้อมูลสำหรับเทรนภายหลัง (เก็บในเครื่องเท่านั้น ไม่ส่งออกนอก LAN) ----------
 datalog:

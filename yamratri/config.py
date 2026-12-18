@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -119,6 +120,39 @@ def load_cameras(path: Optional[Path] = None, default_fps: float = 8.0) -> List[
     return cams
 
 
+# ---- ชื่อห้องจริง: เก็บใน data/ (ไม่ขึ้น git) · แก้จากหน้า "วาดกรอบเตียง" ทับชื่อใน cameras.yaml
+
+def room_names_path() -> Path:
+    return DATA_DIR / "room_names.json"
+
+
+def clean_room_name(text: Any) -> str:
+    name = " ".join("".join(ch if ch.isprintable() else " " for ch in str(text or "")).split())
+    if name.startswith("ห้อง ") or name[4:5].isdigit() and name.startswith("ห้อง"):
+        name = name[4:].strip()                 # ทุกที่เติมคำว่า "ห้อง" ให้อยู่แล้ว
+    return name[:40]
+
+
+def load_room_names(path: Optional[Path] = None) -> Dict[str, str]:
+    path = Path(path) if path else room_names_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return {str(k): clean_room_name(v) for k, v in data.items() if clean_room_name(v)}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, AttributeError):
+        log.warning("cannot read %s — using room names from cameras.yaml", path)
+        return {}
+
+
+def save_room_names(names: Dict[str, str], path: Optional[Path] = None) -> None:
+    path = Path(path) if path else room_names_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(names, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(str(tmp), str(path))
+
+
 # ---------------------------------------------------------------- zones
 
 @dataclass
@@ -133,6 +167,7 @@ class Zones:
     beds: List[Bed] = field(default_factory=list)
     floor: List[Polygon] = field(default_factory=list)
     door: List[Polygon] = field(default_factory=list)
+    rest: List[Polygon] = field(default_factory=list)   # โซฟา/เก้าอี้: เอนหรือนอนตรงนี้ไม่นับว่าล้ม
 
 
 def _poly(raw: Any) -> Polygon:
@@ -163,6 +198,7 @@ def parse_zones(data: Dict[str, Any], camera_id: str) -> Zones:
         beds=beds,
         floor=_poly_list(data.get("floor")),
         door=_poly_list(data.get("door")),
+        rest=_poly_list(data.get("rest")),
     )
 
 
@@ -185,6 +221,7 @@ def save_zones(zones: Zones, zones_dir: Optional[Path] = None) -> Path:
         "beds": [{"bed_id": b.bed_id, "polygon": r(b.polygon)} for b in zones.beds],
         "floor": [r(p) for p in zones.floor],
         "door": [r(p) for p in zones.door],
+        "rest": [r(p) for p in zones.rest],
     }
     path = zones_dir / ("%s.yaml" % zones.camera_id)
     path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")

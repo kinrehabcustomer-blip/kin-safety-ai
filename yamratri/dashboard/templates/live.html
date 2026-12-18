@@ -15,7 +15,8 @@
  .wall .n{font-size:.8em;color:#aaa;padding:2px 6px}
  @media(max-width:900px){.wall{grid-template-columns:repeat(2,1fr)}}
 </style>
-<div style="margin-bottom:8px">🔴 เรียลไทม์ ·
+<div id="alarm" role="alert" style="display:none;color:#fff;padding:12px 16px;border-radius:8px;margin-bottom:10px;font-size:1.1em"></div>
+<div style="margin-bottom:8px"><button type="button" id="snd" style="float:right">🔇 กดเพื่อเปิดเสียงเตือน</button>🔴 เรียลไทม์ ·
   {% if real_on %}<strong style="color:#ffb300">มีบางกล้องเปิดภาพจริงได้ (เหลือ ~{{ real_left_min }} นาที แล้วกลับเป็นเส้นแกนอัตโนมัติ)</strong>
   {% else %}โหมดเส้นแกน · ไม่แสดงภาพจริง{% endif %} · <span id="fps">-</span></div>
 {% if real_enabled and not real_on %}
@@ -29,8 +30,8 @@
 {% endif %}
 <div class="lay"><div class="wall">
 {% for c in cams %}
-  <div class="t"><div class="v"><img id="c_{{ c }}" alt="" data-cam="{{ c }}"><div class="m"></div></div><div class="n">{{ c }}
-    <a href="/zones/{{ c }}" style="font-size:.85em;color:#80cbc4;margin-left:6px">✏ วาดกรอบเตียง</a>
+  <div class="t"><div class="v"><img id="c_{{ c }}" alt="" data-cam="{{ c }}"><div class="m"></div></div><div class="n">{{ c }}{% if names and names.get(c) and names.get(c) != c %} · ห้อง {{ names.get(c) }}{% endif %}
+    <a href="/zones/{{ c }}" style="font-size:.85em;color:#80cbc4;margin-left:6px">✏ วาดกรอบ</a>
     {% if real_enabled %}<button type="button" class="rb" data-cam="{{ c }}" style="float:right;font-size:.9em">{{ '👁 ภาพจริง' if real_on else '🔒 ภาพจริง' }}</button>{% endif %}</div></div>
 {% endfor %}
 </div>
@@ -123,12 +124,41 @@
 
   var KIND={legs_over_edge:'ขากำลังพ้นขอบเตียง / ปีนออก',torso_over_edge:'ลำตัวเอนพ้นขอบเตียง'};
   function esc(t){return String(t).replace(/[&<>]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c]})}
+  function get(u){ var c=new AbortController(), k=setTimeout(function(){c.abort()},10000);   // คำขอค้างต้องไม่ทำให้หน้าเงียบไปตลอด
+    return fetch(u,{credentials:'same-origin',cache:'no-store',signal:c.signal}).then(function(r){ if(!r.ok) throw r.status; return r.json() })
+      .then(function(j){clearTimeout(k);return j},function(e){clearTimeout(k);throw e}) }
   var asking=false;                                 // เน็ตช้า: ไม่ส่งคำขอสถานะซ้อนกันจนเบียดภาพ
-  function risks(){ if(asking) return; asking=true; fetch('/api/status',{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(j){
+  function risks(){ if(asking) return; asking=true; get('/api/status').then(function(j){
     var h=''; (j.cameras||[]).forEach(function(c){ (c.risks||[]).forEach(function(r){
       h+='<div class="rk'+(r.seconds>=15?' hot':'')+'"><b>ห้อง '+esc(c.room_name)+'</b> · '+esc(c.camera_id)+(r.bed?' · เตียง '+esc(r.bed):'')+'<br>'+(KIND[r.kind]||esc(r.kind))+' · ค้าง '+r.seconds+' วิ</div>'}) });
     document.getElementById('risks').innerHTML=h||'<span style="color:#9e9e9e">ไม่มีเตียงเสี่ยงตอนนี้</span>' }).catch(function(){}).then(function(){asking=false}) }
   risks(); setInterval(risks,2000);
+
+  // แถบแจ้งเหตุ + เสียง · เบราว์เซอร์ยอมให้มีเสียงหลังผู้ใช้กดปุ่มในหน้านี้ก่อนเท่านั้น
+  var ac=null, snd=document.getElementById('snd'), bar=document.getElementById('alarm'), known={}, polling=false, lost=0;
+  function soundState(){ var on=ac&&ac.state==='running'; snd.textContent=on?'🔊 เสียงเตือนเปิดอยู่ (กดเพื่อลองเสียง)':'🔇 กดเพื่อเปิดเสียงเตือน'; }
+  function beep(times){ if(!ac||ac.state!=='running') return;
+    for(var i=0;i<times;i++){ var o=ac.createOscillator(),g=ac.createGain(),t=ac.currentTime+i*0.35;
+      o.frequency.value=880; o.connect(g); g.connect(ac.destination); g.gain.value=0.25; o.start(t); o.stop(t+0.22); } }
+  try{ ac=new (window.AudioContext||window.webkitAudioContext)(); ac.onstatechange=soundState; }catch(e){}
+  snd.onclick=function(){ if(ac) ac.resume().then(function(){soundState();beep(1)}); };
+  soundState();
+  function alarms(){ if(polling) return; polling=true;
+    get('/api/alarms').then(function(a){
+      lost=0;
+      var crit=a.some(function(e){return e.critical}), fresh=a.some(function(e){return !known[e.id]});
+      a.forEach(function(e){known[e.id]=1});
+      bar.style.display=a.length?'block':'none'; bar.style.background=crit?'#c62828':'#b45309';
+      bar.innerHTML=a.length?'<strong>'+(crit?'🚨 มีเหตุฉุกเฉินที่ยังไม่มีคนยืนยัน':'⚠ มีผู้ป่วยลุกแล้วไม่กลับเตียง')+' ('+a.length+')</strong>'+a.map(function(e){
+        return '<div style="margin-top:6px"><a style="color:#fff;text-decoration:underline" href="/events/'+encodeURIComponent(e.id)+'">'+esc(e.time.slice(11))+' · '+esc(e.type_th)+' · ห้อง '+esc(e.room)+(e.bed?' · เตียง '+esc(e.bed):'')+'</a></div>'}).join('')
+        +'<div style="margin-top:6px;font-size:.85em">ไปดูผู้ป่วยก่อน แล้วกดเข้าไปเลือก "แจ้งถูก" หรือ "แจ้งผิด" แถบนี้จะหายไป</div>':'';
+      if(crit) beep(3); else if(fresh&&a.length) beep(2);             // ล้ม = ดังซ้ำจนมีคนยืนยัน · ไม่กลับเตียง = ดังครั้งเดียว
+    }).catch(function(e){
+      if(e===404) return;                                            // เครื่องยังเป็นเวอร์ชันเก่า
+      if(++lost>=3){ bar.style.display='block'; bar.style.background='#b45309';
+        bar.innerHTML='<strong>⚠ ติดต่อเครื่องเฝ้าระวังไม่ได้ · หน้านี้อาจไม่แจ้งเหตุใหม่</strong>'; }
+    }).then(function(){polling=false}); }
+  alarms(); setInterval(alarms,4000);
   setInterval(function(){document.getElementById('fps').textContent=(n/((Date.now()-t0)/1000)).toFixed(1)+' ภาพ/วินาที (รวมทุกกล้อง)'+net},2000);
 })();
 </script>

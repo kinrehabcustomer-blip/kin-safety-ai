@@ -432,3 +432,104 @@ def test_unassisted_floor_fall_still_alerts(rules):
     sim.run(20, lambda t: [person(1, pat, "lying")])
     falls = [e for e in sim.events if e.type in ("FALL", "ON_FLOOR")]
     assert falls and not any(e.suppress_alert for e in falls)
+
+
+# ------------------------------------------------------------------ B2. ลุกแล้วไม่กลับเตียง
+
+def _leave(sim, walk=_walk_out):
+    occupy(sim)
+    sim.run(10, walk)
+
+
+def test_not_returned_fires_once_after_limit(rules):
+    _, sim = make(rules)
+    _leave(sim)
+    out = sim.first("BED_EXIT").ts
+    sim.run(rules.not_returned.minutes * 60 - 30, lambda t: [])
+    assert "NOT_RETURNED" not in sim.types()
+    sim.run(40 * 60, lambda t: [])
+    assert sim.types().count("NOT_RETURNED") == 1
+    ev = sim.first("NOT_RETURNED")
+    assert ev.bed_id == "1" and ev.severity == "WARNING" and not ev.suppress_alert
+    assert 0 <= ev.ts - out - rules.not_returned.minutes * 60 < 2
+
+
+def test_not_returned_cleared_when_patient_is_back_even_if_detection_flickers(rules):
+    _, sim = make(rules)
+    _leave(sim)
+    sim.run(5 * 60, lambda t: [])
+    sim.run(40, lambda t: [person(7, IN_BED, "lying")] if int(t * 8) % 2 else [])   # เห็นสลับหาย
+    sim.run(30 * 60, lambda t: [])                                                  # ห่มผ้ามิด
+    assert "NOT_RETURNED" not in sim.types()
+
+
+def test_not_returned_ignores_daytime_exit_even_when_night_comes(rules):
+    _, sim = make(rules, start=datetime(2026, 12, 15, 19, 40).timestamp())
+    _leave(sim)
+    sim.run(60 * 60, lambda t: [])
+    assert sim.types() == []
+
+
+def test_not_returned_exit_just_before_window_end_still_tracked(rules):
+    _, sim = make(rules, start=datetime(2026, 12, 15, 5, 50).timestamp())
+    _leave(sim)
+    sim.run(20 * 60, lambda t: [])
+    assert "NOT_RETURNED" in sim.types()
+
+
+def test_not_returned_waits_while_patient_is_still_in_view(rules):
+    _, sim = make(rules)
+    _leave(sim)
+    sim.run(20 * 60, lambda t: [person(1, (0.15, 0.6), "standing")])
+    assert "NOT_RETURNED" not in sim.types()
+    sim.run(5, lambda t: [])
+    assert "NOT_RETURNED" in sim.types()
+
+
+def test_not_returned_after_camera_gap_gives_time_to_see_patient(rules):
+    _, sim = make(rules)
+    _leave(sim)
+    sim.ts += 30 * 60                                        # กล้องหลุด 30 นาที ระหว่างนั้นผู้ป่วยกลับมานอนแล้ว
+    sim.run(60, lambda t: [person(9, IN_BED, "lying")])
+    assert "NOT_RETURNED" not in sim.types()
+
+
+def test_not_returned_two_beds_both_reported(rules):
+    zones = parse_zones({"beds": [
+        {"bed_id": "1", "polygon": [[0.05, 0.3], [0.3, 0.3], [0.3, 0.6], [0.05, 0.6]]},
+        {"bed_id": "2", "polygon": [[0.6, 0.3], [0.9, 0.3], [0.9, 0.6], [0.6, 0.6]]}]}, "t")
+    sim = Sim(RulesEngine("t", "101", zones, rules), NIGHT, fps=4.0)
+    sim.run(15, lambda t: [person(1, (0.17, 0.45), "lying"), person(2, (0.75, 0.45), "lying")])
+    sim.run(10, lambda t: [person(1, (0.17, 0.9), "standing"), person(2, (0.75, 0.9), "standing")])
+    sim.run(17 * 60, lambda t: [])
+    assert sorted(e.bed_id for e in sim.events if e.type == "NOT_RETURNED") == ["1", "2"]
+
+
+def test_not_returned_can_be_disabled(rules):
+    rules = copy.deepcopy(rules)
+    rules["not_returned"]["enabled"] = False
+    _, sim = make(rules)
+    _leave(sim)
+    sim.run(20 * 60, lambda t: [])
+    assert "NOT_RETURNED" not in sim.types()
+
+
+# ------------------------------------------------------------------ โซฟา/เก้าอี้
+
+REST_ZONES = parse_zones({"beds": [{"bed_id": "1", "polygon": [[0.0, 0.0], [0.2, 0.0], [0.2, 0.2], [0.0, 0.2]]}],
+                          "rest": [[[0.6, 0.6], [0.9, 0.6], [0.9, 0.8], [0.6, 0.8]]]}, "t")
+
+
+def test_lying_on_sofa_is_not_a_fall_but_floor_beside_it_is(rules):
+    sim = Sim(RulesEngine("t", "101", REST_ZONES, rules), DAY, fps=8.0)
+    sim.run(60, lambda t: [person(1, (0.75, 0.7), "lying")])
+    assert sim.types() == []
+    sim.run(20, lambda t: [person(1, (0.75, 0.88), "lying")])          # กลิ้งตกจากโซฟาลงพื้น
+    assert "FALL" in sim.types() or "ON_FLOOR" in sim.types()
+
+
+def test_without_rest_zone_same_pose_alerts(rules):
+    zones = parse_zones({"beds": [{"bed_id": "1", "polygon": [[0.0, 0.0], [0.2, 0.0], [0.2, 0.2], [0.0, 0.2]]}]}, "t")
+    sim = Sim(RulesEngine("t", "101", zones, rules), DAY, fps=8.0)
+    sim.run(60, lambda t: [person(1, (0.75, 0.7), "lying")])
+    assert sim.types() != []

@@ -89,6 +89,7 @@ class Detection:
 SEVERITY = {
     "BED_EXIT": "WARNING",
     "BED_EDGE_RISK": "WARNING",
+    "NOT_RETURNED": "WARNING",
     "FALL": "CRITICAL",
     "ON_FLOOR": "CRITICAL",
     "CAMERA_OFFLINE": "SYSTEM",
@@ -98,6 +99,7 @@ SEVERITY = {
 TYPE_TH = {
     "BED_EXIT": "ลุกจากเตียง",
     "BED_EDGE_RISK": "เสี่ยงตกเตียง",
+    "NOT_RETURNED": "ลุกแล้วไม่กลับเตียง",
     "FALL": "ล้ม",
     "ON_FLOOR": "นอนอยู่บนพื้น",
     "CAMERA_OFFLINE": "กล้องออฟไลน์",

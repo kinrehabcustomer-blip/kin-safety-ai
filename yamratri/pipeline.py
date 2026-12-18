@@ -110,7 +110,8 @@ class CameraPipeline:
 
     def annotate(self, frame: np.ndarray, dets: List[Detection], ts: float,
                  highlight: Optional[int] = None, header_extra: str = "") -> np.ndarray:
-        header = "%s room %s  %.1f fps  %s" % (self.camera_id, self.room_name, self.fps, header_extra)
+        room = "room %s  " % self.room_name if self.room_name.isascii() else ""   # cv2 วาดตัวอักษรไทยไม่ได้
+        header = "%s %s %.1f fps  %s" % (self.camera_id, room, self.fps, header_extra)
         return annotate(frame, dets, self.zones, self.engine.bed_status(), self.engine.track_flags(),
                         header=header, ts=ts, kp_conf=float(self.rules.tracking.keypoint_conf), highlight=highlight)
 
@@ -124,6 +125,10 @@ class CameraPipeline:
         except Exception:  # noqa: BLE001
             log.exception("[%s] skeleton view failed", self.camera_id)
             return render_message(w, h, "โหมดเส้นแกนขัดข้อง — ไม่แสดงภาพ", ts)
+
+    def set_room_name(self, name: str) -> None:
+        """เปลี่ยนชื่อห้องระหว่างรัน (ไม่รีเซ็ตสถานะเตียง/คน)."""
+        self.room_name = self.engine.room_name = name
 
     def set_zones(self, zones: Zones) -> None:
         """โหลดโซนเตียงใหม่ระหว่างรัน (สร้าง RulesEngine ใหม่ — สถานะ track เริ่มใหม่)."""

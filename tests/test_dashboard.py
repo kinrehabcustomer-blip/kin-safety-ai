@@ -292,3 +292,54 @@ def test_preview_width_is_clamped_and_never_bypasses_unlock(tmp_path, monkeypatc
     assert seen == [(False, 640), (False, 160), (False, 1920), (False, 0)]
     assert client.get("/preview/cam01.jpg?real=1&w=640", auth=AUTH).status_code == 403
     assert len(seen) == 4                                  # ยังไม่ปลดล็อก → ไม่แตะภาพจริงเลย
+
+
+def test_zone_editor_saves_rest_and_door_and_old_page_keeps_them(tmp_path, monkeypatch):
+    from yamratri.config import load_zones
+
+    monkeypatch.setenv("DASHBOARD_REAL_PASSCODE", "open-sesame")
+    zdir = tmp_path / "zones"
+    zdir.mkdir()
+    tri = [[0.1, 0.1], [0.5, 0.1], [0.5, 0.6]]
+    (zdir / "cam01.yaml").write_text("camera_id: cam01\nbeds: []\nfloor: [[[0,0],[1,0],[1,1]]]\ndoor: []\n", encoding="utf-8")
+    client = TestClient(create_app(EventDB(tmp_path / "e.db"), tmp_path, Status(), *AUTH, zones_dir=zdir))
+    client.post("/unlock", data={"passcode": "open-sesame"}, auth=AUTH)
+    r = client.post("/zones/cam01/save", json={"beds": [{"polygon": tri}], "rest": [tri, tri], "door": [tri]}, auth=AUTH)
+    assert r.json()["rest"] == 2 and r.json()["door"] == 1
+    client.post("/zones/cam01/save", json={"beds": [{"polygon": tri}]}, auth=AUTH)        # หน้าเก่าค้างในเบราว์เซอร์
+    z = load_zones("cam01", zdir)
+    assert (len(z.beds), len(z.rest), len(z.door), len(z.floor)) == (1, 2, 1, 1)
+    assert client.post("/zones/cam01/save", json={"beds": [], "rest": [[[0, 0], [9, 0], [1, 1]]]}, auth=AUTH).status_code == 400
+
+
+def test_room_names_saved_locally_and_applied_live(tmp_path, monkeypatch):
+    from yamratri.config import load_room_names
+
+    applied = []
+    monkeypatch.setattr(Status, "set_room_name", lambda self, c, n: applied.append((c, n)), raising=False)
+    client = TestClient(create_app(EventDB(tmp_path / "e.db"), tmp_path, Status(), *AUTH))
+    assert client.post("/rooms", data={"room_cam01": "A1"}).status_code == 401
+    assert 'name="room_cam01"' in client.get("/zones", auth=AUTH).text
+    r = client.post("/rooms", data={"room_cam01": "  ห้อง\nA1 <b>  ", "room_cam02": "", "room_evil": "x"}, auth=AUTH,
+                    follow_redirects=False)
+    assert r.status_code == 303
+    assert load_room_names(tmp_path / "room_names.json") == {"cam01": "A1 <b>"} and applied == [("cam01", "A1 <b>")]
+
+
+def test_alarm_api_lists_unconfirmed_only(tmp_path):
+    import time as _t
+    db = EventDB(tmp_path / "e.db")
+    now = _t.time()
+    evs = [Event(type="FALL", ts=now - 60, camera_id="cam01", room_name="A1", bed_id="1"),
+           Event(type="NOT_RETURNED", ts=now - 30, camera_id="cam01", room_name="A1", bed_id="2"),
+           Event(type="NOT_RETURNED", ts=now - 30, camera_id="cam02", room_name="A2", tags=["assisted"]),
+           Event(type="FALL", ts=now - 3600, camera_id="cam01", room_name="A1"),
+           Event(type="BED_EXIT", ts=now - 5, camera_id="cam01", room_name="A1")]
+    for e in evs:
+        db.insert_event(e)
+    client = TestClient(create_app(db, tmp_path, Status(), *AUTH))
+    assert client.get("/api/alarms").status_code == 401
+    a = client.get("/api/alarms", auth=AUTH).json()
+    assert [(x["type"], x["critical"]) for x in a] == [("NOT_RETURNED", False), ("FALL", True)]
+    client.post("/events/%s/label" % evs[0].id, data={"label": "true_positive"}, auth=AUTH)
+    assert [x["type"] for x in client.get("/api/alarms", auth=AUTH).json()] == ["NOT_RETURNED"]

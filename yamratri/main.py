@@ -24,7 +24,7 @@ from . import __version__
 from .alerter import AlertDispatcher, build_alerters
 from .capture import CameraCapture, FileSource
 from .config import (DATA_DIR, PROJECT_ROOT, Section, Zones, get_mode, load_cameras, load_env, load_rules,
-                     load_zones, mask_url, parse_hhmm)
+                     load_room_names, load_zones, mask_url, parse_hhmm)
 from .db import EventDB
 from .health import Periodic, Watchdog, make_tegrastats_logger, sd_notify, setup_logging
 from .pipeline import CameraPipeline, Estimator
@@ -75,6 +75,16 @@ class StatusBoard:
         p = self.pipelines.get(camera_id)
         return p.raw_jpeg() if p else None
 
+    def set_room_name(self, camera_id: str, name: str) -> bool:
+        p = self.pipelines.get(camera_id)
+        if p is not None:
+            p.set_room_name(name)
+        elif camera_id in self.static:
+            self.static[camera_id]["room_name"] = name
+        else:
+            return False
+        return True
+
     def reload_zones(self, camera_id: str) -> bool:
         p = self.pipelines.get(camera_id)
         if p is None:
@@ -95,6 +105,9 @@ def run_live(args: argparse.Namespace, rules: Section) -> int:
     mode = args.mode or get_mode()
     log.info("ยามราตรี v%s starting — MODE=%s", __version__, mode)
     cams = load_cameras(default_fps=float(rules.capture.default_fps))
+    names = load_room_names()
+    for cam in cams:
+        cam.room_name = names.get(cam.id, cam.room_name)
     board = StatusBoard(mode)
 
     db = EventDB(DATA_DIR / "events.db")
@@ -111,6 +124,8 @@ def run_live(args: argparse.Namespace, rules: Section) -> int:
         retry_count=int(rules.alert.retry_count),
         retry_delay_s=float(rules.alert.retry_delay_s),
         on_result=lambda e, ok: db.mark_sent(e.id, ok),
+        send_types=rules.alert.get("line_types"),
+        group_s=float(rules.alert.get("camera_group_seconds", 0) or 0),
     )
 
     from .inference import PoseEstimator

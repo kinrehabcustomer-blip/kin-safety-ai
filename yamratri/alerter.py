@@ -13,13 +13,22 @@ import queue
 import threading
 import time
 from datetime import datetime
-from typing import Callable, List, Optional
+from typing import Callable, Iterable, List, Optional
 
 from .types import Event
 
 log = logging.getLogger(__name__)
 
 LINE_PUSH_URL = "https://api.line.me/v2/bot/message/push"
+
+
+ALWAYS_SEND = ("FALL", "ON_FLOOR")      # ห้ามปิดจาก config — พิมพ์ชื่อผิดต้องไม่ทำให้การล้มเงียบ
+
+
+def format_offline_group(events: List[Event]) -> str:
+    rooms = ", ".join(e.room_name or e.camera_id for e in events)
+    return "[SYSTEM] กล้องออฟไลน์ %d ตัว · %s\nห้อง %s\nระหว่างนี้ระบบมองไม่เห็นห้องเหล่านี้ โปรดเฝ้าแทน" % (
+        len(events), datetime.fromtimestamp(events[0].ts).strftime("%H:%M:%S"), rooms)
 
 
 def format_message(e: Event, dashboard_url: Optional[str] = None) -> str:
@@ -47,6 +56,8 @@ def format_message(e: Event, dashboard_url: Optional[str] = None) -> str:
             text += "\nลำตัวเอียงออกนอกเตียง อาจกำลังจะตกเตียง"
         if "restless" in e.tags:
             text += "\nขยับขาถี่ ๆ"
+    if e.type == "NOT_RETURNED":
+        text += "\nยังไม่เห็นกลับมาที่เตียง โปรดไปดู (ห้องน้ำ/นอกห้อง)"
     if "assisted" in e.tags:
         text += "\n(มีผู้ช่วยอยู่ในห้อง)"
     if dashboard_url:
@@ -115,6 +126,8 @@ class AlertDispatcher:
         retry_delay_s: float = 2.0,
         on_result: Optional[Callable[[Event, bool], None]] = None,
         sleep: Callable[[float], None] = time.sleep,
+        send_types: Optional[Iterable[str]] = None,
+        group_s: float = 0.0,
     ) -> None:
         self.alerters = alerters
         self.dashboard_url = dashboard_url
@@ -122,6 +135,10 @@ class AlertDispatcher:
         self.retry_delay_s = float(retry_delay_s)
         self.on_result = on_result
         self._sleep = sleep
+        self.send_types = None if send_types is None else set(send_types) | set(ALWAYS_SEND)   # None = ส่งทุกชนิด
+        self.group_s = float(group_s)                 # รวม CAMERA_OFFLINE ที่มาใกล้กัน (0 = ไม่รวม)
+        self._held: List[Event] = []
+        self._held_until = 0.0
         self._q: "queue.Queue[Optional[Event]]" = queue.Queue()
         self._thread = threading.Thread(target=self._loop, name="alerter", daemon=True)
         self._thread.start()
@@ -135,15 +152,40 @@ class AlertDispatcher:
 
     def _loop(self) -> None:
         while True:
-            e = self._q.get()
-            if e is None:
-                return
             try:
-                ok = self.deliver(e)
-                if self.on_result:
+                wait = max(0.0, self._held_until - time.monotonic()) if self._held else None
+                e = self._q.get(timeout=wait)
+            except queue.Empty:
+                self._flush_held()
+                continue
+            if e is None:
+                self._flush_held()
+                return
+            if self.group_s > 0 and e.type == "CAMERA_OFFLINE" and self._wanted(e):
+                if not self._held:
+                    self._held_until = time.monotonic() + self.group_s
+                self._held.append(e)                  # การล้มไม่ต้องรอ — เฉพาะกล้องดับเท่านั้นที่พักไว้รวม
+            else:
+                self._handle([e])
+            if self._held and time.monotonic() >= self._held_until:
+                self._flush_held()
+
+    def _flush_held(self) -> None:
+        held, self._held = self._held, []
+        if held:
+            self._handle(held)
+
+    def _handle(self, events: List[Event]) -> None:
+        try:
+            ok = self.deliver(events[0]) if len(events) == 1 else self._send(format_offline_group(events), events[0].id)
+            if self.on_result:
+                for e in events:
                     self.on_result(e, ok)
-            except Exception:  # noqa: BLE001
-                log.exception("alert dispatch failed for %s", e.id)
+        except Exception:  # noqa: BLE001
+            log.exception("alert dispatch failed for %s", events[0].id)
+
+    def _wanted(self, e: Event) -> bool:
+        return self.send_types is None or e.type in self.send_types
 
     def deliver(self, e: Event) -> bool:
         """ส่งทันที (sync) · คืน True ถ้ามีอย่างน้อย 1 ช่องทางส่งสำเร็จ."""
@@ -151,6 +193,12 @@ class AlertDispatcher:
         if e.suppress_alert:
             log.info("alert suppressed (%s): %s", ",".join(e.tags), text.replace("\n", " | "))
             return False
+        if not self._wanted(e):
+            log.info("recorded only (%s not in alert.line_types): %s", e.type, text.replace("\n", " | "))
+            return False
+        return self._send(text, e.id)
+
+    def _send(self, text: str, event_id: str) -> bool:
         any_ok = False
         for a in self.alerters:
             ok = False
@@ -163,7 +211,7 @@ class AlertDispatcher:
             if ok:
                 log.info("alert sent via %s: %s", a.name, text.replace("\n", " | "))
             elif not isinstance(a, ShadowAlerter):
-                log.error("alert FAILED via %s after %d attempts: event %s", a.name, self.retry_count, e.id)
+                log.error("alert FAILED via %s after %d attempts: event %s", a.name, self.retry_count, event_id)
             any_ok = any_ok or ok
         return any_ok
 

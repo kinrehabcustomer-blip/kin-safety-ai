@@ -25,7 +25,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.templating import Jinja2Templates
 
-from ..config import CONFIG_DIR, Bed, Zones, load_zones, save_zones
+from ..config import (CONFIG_DIR, Bed, Zones, clean_room_name, load_room_names, load_zones, save_room_names,
+                      save_zones)
 from ..db import LABELS, EventDB
 from ..types import SEVERITY, TAG_TH, TYPE_TH
 
@@ -236,14 +237,35 @@ def create_app(
 
     @app.get("/zones", response_class=HTMLResponse)
     def zones_index(request: Request, _u: str = Depends(auth)):
-        return render(request, "zones.html", cams=_cam_ids(), cam="")
+        rooms = [(c["camera_id"], c.get("room_name") or "") for c in (status.snapshot().get("cameras") or [])
+                 if c.get("camera_id")]
+        return render(request, "zones.html", cams=_cam_ids(), cam="", rooms=sorted(rooms),
+                      saved=request.query_params.get("saved") == "1")
+
+    @app.post("/rooms")
+    async def rooms_save(request: Request, user_name: str = Depends(auth)):
+        """ชื่อห้องต่อกล้อง — เก็บใน data/ ของเครื่องนี้เท่านั้น ใช้ทันทีไม่ต้องรีสตาร์ท."""
+        form = await request.form()
+        path = data_root / "room_names.json"
+        names = load_room_names(path)
+        setter = getattr(status, "set_room_name", None)
+        for cid in _cam_ids():
+            name = clean_room_name(form.get("room_%s" % cid))
+            if name:
+                names[cid] = name
+                if setter:
+                    setter(cid, name)
+        save_room_names(names, path)
+        log.warning("ROOM NAMES updated by %s", user_name)
+        return RedirectResponse("/zones?saved=1", status_code=303)
 
     @app.get("/zones/{camera_id}", response_class=HTMLResponse)
     def zones_edit(request: Request, camera_id: str, _u: str = Depends(auth)):
         if camera_id not in _cam_ids():
             raise HTTPException(404, "unknown camera")
-        beds = [{"bed_id": b.bed_id, "polygon": b.polygon} for b in load_zones(camera_id, zdir).beds]
-        return render(request, "zones.html", cams=_cam_ids(), cam=camera_id, beds_json=json.dumps(beds))
+        z = load_zones(camera_id, zdir)
+        shapes = {"bed": [b.polygon for b in z.beds], "rest": z.rest, "door": z.door, "floor": z.floor}
+        return render(request, "zones.html", cams=_cam_ids(), cam=camera_id, shapes_json=json.dumps(shapes))
 
     @app.get("/zones/{camera_id}/suggest")
     def zones_suggest(camera_id: str, _u: str = Depends(auth)):
@@ -272,12 +294,16 @@ def create_app(
             raise HTTPException(404, "unknown camera")
         try:
             body = await request.json()
-            beds = []
-            for i, b in enumerate(body.get("beds") or []):
-                poly = [(float(x), float(y)) for x, y in b["polygon"]]
+            def polygon(raw: Any, i: int) -> list:
+                poly = [(float(x), float(y)) for x, y in raw]
                 if len(poly) < 3 or any(not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0) for x, y in poly):
                     raise ValueError("polygon %d invalid" % (i + 1))
-                beds.append(Bed(bed_id=str(b.get("bed_id") or i + 1)[:16], polygon=poly))
+                return poly
+
+            beds = [Bed(bed_id=str(b.get("bed_id") or i + 1)[:16], polygon=polygon(b["polygon"], i))
+                    for i, b in enumerate(body.get("beds") or [])]
+            # หน้าเว็บเก่าที่ค้างในเบราว์เซอร์ไม่ส่ง rest/door → คงค่าเดิมไว้
+            extra = {k: [polygon(p, i) for i, p in enumerate(body[k] or [])] for k in ("rest", "door") if k in body}
         except (ValueError, KeyError, TypeError) as exc:
             raise HTTPException(400, "bad zones: %s" % exc)
         old = load_zones(camera_id, zdir)
@@ -286,16 +312,20 @@ def create_app(
         src = zdir / ("%s.yaml" % camera_id)
         if src.exists():
             (bak / ("%s_%s.yaml" % (camera_id, datetime.now().strftime("%Y%m%d_%H%M%S")))).write_bytes(src.read_bytes())
-        save_zones(Zones(camera_id=camera_id, beds=beds, floor=old.floor, door=old.door), zdir)
+        save_zones(Zones(camera_id=camera_id, beds=beds, floor=old.floor, door=extra.get("door", old.door),
+                         rest=extra.get("rest", old.rest)), zdir)
         fn = getattr(status, "reload_zones", None)
         applied = bool(fn(camera_id)) if fn else False
         log.warning("ZONES updated for %s by %s (%d beds, applied_live=%s)", camera_id, user_name, len(beds), applied)
-        return JSONResponse({"ok": True, "beds": len(beds), "applied_live": applied})
+        return JSONResponse({"ok": True, "beds": len(beds), "applied_live": applied,
+                             **{k: len(v) for k, v in extra.items()}})
 
     @app.get("/live", response_class=HTMLResponse)
     def live(request: Request, _u: str = Depends(auth)):
         cams = [c.get("camera_id") for c in (status.snapshot().get("cameras") or []) if c.get("camera_id")]
-        return render(request, "live.html", cams=sorted(cams))
+        names = {c["camera_id"]: c.get("room_name") or "" for c in (status.snapshot().get("cameras") or [])
+                 if c.get("camera_id")}
+        return render(request, "live.html", cams=sorted(cams), names=names)
 
     @app.get("/preview/{camera_id}.jpg")
     def preview(request: Request, camera_id: str, real: int = 0, w: int = 0, _u: str = Depends(auth)):
@@ -433,6 +463,17 @@ def create_app(
         name = "yamratri_daily_%s_%s.csv" % (date_from or "all", date_to or "all")
         return Response(buf.getvalue().encode("utf-8"), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": 'attachment; filename="%s"' % name})
+
+    @app.get("/api/alarms")
+    def api_alarms(_u: str = Depends(auth)):
+        """เหตุที่ยังไม่มีคนกดยืนยันใน 15 นาทีล่าสุด — หน้าเรียลไทม์ใช้ขึ้นแถบแดงและส่งเสียง."""
+        now = time.time()
+        rows = [e for t in ("FALL", "ON_FLOOR", "NOT_RETURNED") for e in db.list_events(etype=t, limit=20, label="none")
+                if now - float(e["ts"]) <= 15 * 60 and not (t == "NOT_RETURNED" and "assisted" in (e.get("tags") or []))]
+        rows.sort(key=lambda e: float(e["ts"]), reverse=True)
+        return JSONResponse([{"id": e["id"], "type": e["type"], "type_th": TYPE_TH.get(e["type"], e["type"]),
+                              "critical": SEVERITY.get(e["type"]) == "CRITICAL", "room": e.get("room_name") or e["camera_id"],
+                              "bed": e.get("bed_id") or "", "time": _fmt_ts(e["ts"])} for e in rows])
 
     @app.get("/api/status")
     def api_status(_u: str = Depends(auth)):

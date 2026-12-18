@@ -69,3 +69,24 @@ def test_event_flow(tmp_path, mode):
         assert text.startswith("[CRITICAL] ล้ม · ห้อง 101") and "http://10.0.0.5:8080/events/" in text
     else:
         assert r["sent"] is False
+
+
+def test_room_name_change_applies_to_new_events_without_reset():
+    import numpy as np
+
+    from yamratri.capture import FramePacket
+    from yamratri.config import Zones, load_rules
+    from yamratri.pipeline import CameraPipeline
+
+    class Est:
+        backend = "fake"
+
+        def infer(self, frame):
+            return []
+
+    p = CameraPipeline("cam01", "CH1", Zones("cam01"), load_rules(), Est())
+    eng = p.engine
+    p.set_room_name("ห้อง A1")
+    assert p.engine is eng and eng.room_name == p.status()["room_name"] == p.system_event("CAMERA_OFFLINE").room_name == "ห้อง A1"
+    p.step(FramePacket(np.zeros((480, 640, 3), np.uint8), 1_800_000_000.0, 1))
+    assert p.preview_jpeg(real=True)                       # ชื่อไทยต้องไม่ทำให้วาดภาพพัง
