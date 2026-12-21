@@ -10,7 +10,7 @@ import numpy as np
 from .config import Zones
 from .types import SKELETON, Detection
 
-ZONE_COLORS = {"bed": (255, 160, 0), "floor": (0, 160, 0), "door": (0, 200, 255), "rest": (200, 120, 200)}
+ZONE_COLORS = {"bed": (255, 160, 0), "floor": (0, 160, 0), "door": (0, 200, 255), "rest": (200, 120, 200), "ignore": (150, 150, 150)}
 
 
 def _poly_px(poly: Sequence[Tuple[float, float]], w: int, h: int) -> np.ndarray:
@@ -23,6 +23,8 @@ def draw_zones(img: np.ndarray, zones: Optional[Zones], bed_status: Optional[Dic
     h, w = img.shape[:2]
     for p in zones.floor:
         cv2.polylines(img, [_poly_px(p, w, h)], True, ZONE_COLORS["floor"], 1)
+    for p in zones.ignore:
+        cv2.polylines(img, [_poly_px(p, w, h)], True, ZONE_COLORS["ignore"], 1)
     for p in zones.rest:
         cv2.polylines(img, [_poly_px(p, w, h)], True, ZONE_COLORS["rest"], 1)
     for p in zones.door:

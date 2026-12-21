@@ -210,8 +210,21 @@ class RulesEngine:
                 out[tid] = "normal" if in_zone else "outside"
         return out
 
+    def drop_ignored(self, detections: List[Detection]) -> List[Detection]:
+        """ตัดสิ่งที่ทั้งกรอบอยู่ในโซน "ไม่ใช่คน" (เช่นตุ๊กตา) · คนจริงที่เดินผ่านกรอบจะล้นออกนอกโซน จึงยังถูกนับ."""
+        if not self.zones.ignore:
+            return detections
+        keep = []
+        for d in detections:
+            x1, y1, x2, y2 = d.bbox
+            corners = [d.norm(p) for p in ((x1, y1), (x2, y1), (x2, y2), (x1, y2))]
+            if not any(all(point_in_polygon(c, poly) for c in corners) for poly in self.zones.ignore):
+                keep.append(d)
+        return keep
+
     def process(self, ts: float, detections: List[Detection]) -> List[Event]:
         events: List[Event] = []
+        detections = self.drop_ignored(detections)
         kconf = float(self.r.tracking.keypoint_conf)
         seen_ids = set()
 

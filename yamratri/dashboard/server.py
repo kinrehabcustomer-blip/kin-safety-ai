@@ -265,7 +265,8 @@ def create_app(
         if camera_id not in _cam_ids():
             raise HTTPException(404, "unknown camera")
         z = load_zones(camera_id, zdir)
-        shapes = {"bed": [b.polygon for b in z.beds], "rest": z.rest, "door": z.door, "floor": z.floor}
+        shapes = {"bed": [b.polygon for b in z.beds], "rest": z.rest, "door": z.door, "ignore": z.ignore,
+                  "floor": z.floor}
         return render(request, "zones.html", cams=_cam_ids(), cam=camera_id, shapes_json=json.dumps(shapes))
 
     @app.get("/zones/{camera_id}/suggest")
@@ -304,7 +305,7 @@ def create_app(
             beds = [Bed(bed_id=str(b.get("bed_id") or i + 1)[:16], polygon=polygon(b["polygon"], i))
                     for i, b in enumerate(body.get("beds") or [])]
             # หน้าเว็บเก่าที่ค้างในเบราว์เซอร์ไม่ส่ง rest/door → คงค่าเดิมไว้
-            extra = {k: [polygon(p, i) for i, p in enumerate(body[k] or [])] for k in ("rest", "door") if k in body}
+            extra = {k: [polygon(p, i) for i, p in enumerate(body[k] or [])] for k in ("rest", "door", "ignore") if k in body}
         except (ValueError, KeyError, TypeError) as exc:
             raise HTTPException(400, "bad zones: %s" % exc)
         old = load_zones(camera_id, zdir)
@@ -314,7 +315,7 @@ def create_app(
         if src.exists():
             (bak / ("%s_%s.yaml" % (camera_id, datetime.now().strftime("%Y%m%d_%H%M%S")))).write_bytes(src.read_bytes())
         save_zones(Zones(camera_id=camera_id, beds=beds, floor=old.floor, door=extra.get("door", old.door),
-                         rest=extra.get("rest", old.rest)), zdir)
+                         rest=extra.get("rest", old.rest), ignore=extra.get("ignore", old.ignore)), zdir)
         fn = getattr(status, "reload_zones", None)
         applied = bool(fn(camera_id)) if fn else False
         log.warning("ZONES updated for %s by %s (%d beds, applied_live=%s)", camera_id, user_name, len(beds), applied)

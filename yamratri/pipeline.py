@@ -75,7 +75,7 @@ class CameraPipeline:
         """ประมวลผล 1 เฟรม · คืน event ที่เกิดขึ้น."""
         self.last_seq = pkt.seq
         t0 = time.perf_counter()
-        dets = self.estimator.infer(pkt.frame)
+        dets = self.engine.drop_ignored(self.estimator.infer(pkt.frame))   # ไม่นับ ไม่วาด ไม่เก็บ
         self.infer_ms = 0.9 * self.infer_ms + 0.1 * (time.perf_counter() - t0) * 1000 if self.frames else \
             (time.perf_counter() - t0) * 1000
         events = self.engine.process(pkt.ts, dets)

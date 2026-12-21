@@ -168,6 +168,7 @@ class Zones:
     floor: List[Polygon] = field(default_factory=list)
     door: List[Polygon] = field(default_factory=list)
     rest: List[Polygon] = field(default_factory=list)   # โซฟา/เก้าอี้: เอนหรือนอนตรงนี้ไม่นับว่าล้ม
+    ignore: List[Polygon] = field(default_factory=list)  # สิ่งของที่โมเดลจับผิดเป็นคน (ตุ๊กตา ขาโต๊ะ ราวแขวน)
 
 
 def _poly(raw: Any) -> Polygon:
@@ -199,6 +200,7 @@ def parse_zones(data: Dict[str, Any], camera_id: str) -> Zones:
         floor=_poly_list(data.get("floor")),
         door=_poly_list(data.get("door")),
         rest=_poly_list(data.get("rest")),
+        ignore=_poly_list(data.get("ignore")),
     )
 
 
@@ -222,6 +224,7 @@ def save_zones(zones: Zones, zones_dir: Optional[Path] = None) -> Path:
         "floor": [r(p) for p in zones.floor],
         "door": [r(p) for p in zones.door],
         "rest": [r(p) for p in zones.rest],
+        "ignore": [r(p) for p in zones.ignore],
     }
     path = zones_dir / ("%s.yaml" % zones.camera_id)
     path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")

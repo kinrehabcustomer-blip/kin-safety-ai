@@ -9,7 +9,7 @@ from datetime import datetime
 
 import pytest
 
-from synth import Sim, lerp, person
+from synth import BODY, Sim, lerp, person
 from yamratri.config import load_rules, parse_zones
 from yamratri.rules import RulesEngine, in_time_window
 
@@ -622,3 +622,34 @@ def test_full_frame_box_without_body_is_ignored(rules):
     _, sim = make(rules)
     sim.run(60, lambda t: [ghost()])
     assert sim.types() == []
+
+
+# ------------------------------------------------------------------ ของที่ไม่ใช่คน (ตุ๊กตา cam08 21 ธ.ค. 2569)
+
+DOLL = (0.36, 0.52)
+IGN = parse_zones({"beds": [{"bed_id": "1", "polygon": [[0.0, 0.0], [0.2, 0.0], [0.2, 0.3], [0.0, 0.3]]}],
+                   "ignore": [[[0.31, 0.38], [0.41, 0.38], [0.41, 0.62], [0.31, 0.62]]]}, "t")
+
+
+def _doll():
+    return person(9, DOLL, "standing", body=BODY * 0.4)
+
+
+def test_doll_in_ignore_zone_is_not_a_person(rules):
+    eng = RulesEngine("t", "101", IGN, rules)
+    assert eng.drop_ignored([_doll()]) == []
+    sim = Sim(eng, NIGHT, fps=4.0)
+    sim.run(15, lambda t: [person(1, (0.1, 0.15), "lying")])
+    sim.run(10, lambda t: [person(1, (0.1, 0.5), "standing"), _doll()])   # ลุกขณะที่ตุ๊กตายังอยู่
+    ev = sim.first("BED_EXIT")
+    assert ev and "assisted" not in ev.tags and not ev.suppress_alert     # ตุ๊กตาต้องไม่ถูกนับเป็นผู้ช่วย
+
+
+def test_real_person_crossing_ignore_zone_still_counts(rules):
+    eng = RulesEngine("t", "101", IGN, rules)
+    walker = person(2, DOLL, "standing")                    # ตัวเต็มคน ใหญ่กว่ากรอบ
+    assert eng.drop_ignored([walker]) == [walker]
+    sim = Sim(eng, DAY, fps=8.0)
+    sim.run(3, lambda t: [person(2, (0.36, 0.5), "standing")])
+    sim.run(10, lambda t: [person(2, (0.36, 0.7), "lying")])
+    assert "FALL" in sim.types()
