@@ -584,6 +584,10 @@ class RulesEngine:
 
         # 3) bbox กว้าง/สูง
         c_aspect = det.aspect > float(f.aspect_ratio)
+        # คนที่ตัวถูกขอบภาพตัด (ยืนไกล ๆ เดินออกนอกภาพ) กรอบจะเตี้ยผิดรูป → นับว่า "นอน" ก็ต่อเมื่อลำตัวเอียงจริงด้วย
+        # (เฉพาะกรอบแคบ: คนที่นอนจริงแม้ถูกขอบตัดก็ยังกว้าง)
+        if c_aspect and not c_angle and self._at_edge(det) and det.bbox_w < float(f.get("edge_max_width", 0.2)) * det.frame_w:
+            c_aspect = False
 
         t.criteria = (c_angle, c_drop, c_aspect)
         n_crit = int(c_angle) + int(c_drop) + int(c_aspect)
@@ -675,6 +679,12 @@ class RulesEngine:
             events.append(self._fall_event("FALL", ts, t, sum(t.criteria), self._others_present(t, visible),
                                            repeat=False, extra="lost_view" if real else "unsure"))
         return events
+
+    @staticmethod
+    def _at_edge(det: Detection, margin: float = 0.01) -> bool:
+        x1, y1, x2, _ = det.bbox
+        w, h = float(det.frame_w), float(det.frame_h)
+        return x1 <= margin * w or y1 <= margin * h or x2 >= (1.0 - margin) * w
 
     @staticmethod
     def _bed_overlap(det: Detection, poly) -> float:

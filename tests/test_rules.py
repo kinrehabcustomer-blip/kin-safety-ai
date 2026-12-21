@@ -683,3 +683,35 @@ def test_stranger_lying_over_bed_edge_is_still_checked(rules):
     _, sim = make(rules)
     sim.run(30, lambda t: [_hip_off(person(5, (0.55, 0.5), "lying"), 0.68)])
     assert "FALL" in sim.types() or "ON_FLOOR" in sim.types()
+
+
+# ------------------------------------------------------------------ คนไกล ๆ ตัวถูกขอบภาพตัด (cam07 21 ธ.ค. 2569)
+
+def _cut(det, x1, y1, x2, y2):
+    """กรอบถูกขอบภาพตัด และมองไม่เห็นไหล่/สะโพกชัด"""
+    det.bbox = (x1 * 640, y1 * 480, x2 * 640, y2 * 480)
+    det.keypoints = [(0.0, 0.0, 0.2)] * 17
+    return det
+
+
+NO_FLOOR = parse_zones({"beds": [{"bed_id": "1", "polygon": [[0.3, 0.35], [0.65, 0.35], [0.65, 0.7], [0.3, 0.7]]}]}, "t")
+
+
+def test_person_cut_by_frame_edge_is_not_lying(rules):
+    sim = Sim(RulesEngine("t", "101", NO_FLOOR, rules), DAY, fps=8.0)          # ไม่วาดพื้น = ทั้งภาพนับเป็นพื้น
+    sim.run(30, lambda t: [_cut(person(4, (0.9, 0.1), "standing"), 0.88, 0.0, 0.99, 0.08)])  # ชิดขอบบน
+    sim.run(30, lambda t: [_cut(person(5, (0.97, 0.4), "standing"), 0.93, 0.3, 1.0, 0.36)])  # ชิดขอบขวา
+    assert [e.type for e in sim.events if e.type in ("FALL", "ON_FLOOR")] == []
+
+
+def test_same_shape_away_from_edge_still_alerts(rules):
+    sim = Sim(RulesEngine("t", "101", NO_FLOOR, rules), DAY, fps=8.0)
+    sim.run(30, lambda t: [_cut(person(6, (0.13, 0.84), "standing"), 0.05, 0.8, 0.21, 0.88)])
+    assert "ON_FLOOR" in sim.types() or "FALL" in sim.types()
+
+
+def test_real_fall_at_frame_edge_still_alerts(rules):
+    _, sim = make(rules)
+    sim.run(3, lambda t: [person(7, (0.93, 0.6), "standing")])
+    sim.run(12, lambda t: [person(7, (0.93, 0.85), "lying")])
+    assert "FALL" in sim.types() or "ON_FLOOR" in sim.types()
