@@ -11,6 +11,7 @@ import pytest
 
 from synth import BODY, Sim, lerp, person
 from yamratri.config import load_rules, parse_zones
+from yamratri.geometry import point_in_polygon
 from yamratri.rules import RulesEngine, in_time_window
 
 ZONES = parse_zones(
@@ -653,3 +654,32 @@ def test_real_person_crossing_ignore_zone_still_counts(rules):
     sim.run(3, lambda t: [person(2, (0.36, 0.5), "standing")])
     sim.run(10, lambda t: [person(2, (0.36, 0.7), "lying")])
     assert "FALL" in sim.types()
+
+
+# ------------------------------------------------------------------ ผู้ป่วยนอนบนเตียงตัวเอง (cam05 21 ธ.ค. 2569)
+
+def _hip_off(det, x):
+    det.keypoints = [(x * 640, k[1], k[2]) if i in (11, 12) else k for i, k in enumerate(det.keypoints)]
+    return det
+
+
+def test_patient_lying_on_own_bed_with_hip_off_outline_is_not_a_fall(rules):
+    _, sim = make(rules)
+    occupy(sim)
+    d = _hip_off(person(1, (0.55, 0.5), "lying"), 0.68)   # จุดสะโพกคลาดออกนอกกรอบ แต่ตัวยังทับเตียง
+    assert not point_in_polygon(d.norm(d.hip_px(0.3)[0]), ZONES.beds[0].polygon)
+    sim.run(60, lambda t: [_hip_off(person(1, (0.55, 0.5), "lying"), 0.68)])
+    assert [e.type for e in sim.events if e.type in ("FALL", "ON_FLOOR")] == []
+
+
+def test_patient_rolling_out_of_own_bed_still_falls(rules):
+    _, sim = make(rules)
+    occupy(sim)
+    sim.run(12, lambda t: [person(1, (0.47, 0.88), "lying")])
+    assert "FALL" in sim.types() or "ON_FLOOR" in sim.types()
+
+
+def test_stranger_lying_over_bed_edge_is_still_checked(rules):
+    _, sim = make(rules)
+    sim.run(30, lambda t: [_hip_off(person(5, (0.55, 0.5), "lying"), 0.68)])
+    assert "FALL" in sim.types() or "ON_FLOOR" in sim.types()

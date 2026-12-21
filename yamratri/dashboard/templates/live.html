@@ -149,10 +149,10 @@
       var crit=a.some(function(e){return e.critical}), fresh=a.some(function(e){return !known[e.id]});
       a.forEach(function(e){known[e.id]=1});
       bar.style.display=a.length?'block':'none'; bar.style.background=crit?'#c62828':'#b45309';
-      bar.innerHTML=a.length?'<strong>'+(crit?'🚨 มีเหตุฉุกเฉินที่ยังไม่มีคนยืนยัน':'⚠ มีผู้ป่วยลุกแล้วไม่กลับเตียง')+' ('+a.length+')</strong>'+a.map(function(e){
+      bar.innerHTML=a.length?'<strong>'+(crit?'🚨 มีเหตุฉุกเฉินที่ยังไม่มีคนยืนยัน':'⚠ ผู้ป่วยเสี่ยงล้ม ไปดูก่อนเกิดเหตุ')+' ('+a.length+')</strong>'+a.map(function(e){
         return '<div style="margin-top:6px"><a style="color:#fff;text-decoration:underline" href="/events/'+encodeURIComponent(e.id)+'">'+esc(e.time.slice(11))+' · '+esc(e.type_th)+' · ห้อง '+esc(e.room)+(e.bed?' · เตียง '+esc(e.bed):'')+'</a></div>'}).join('')
         +'<div style="margin-top:6px;font-size:.85em">ไปดูผู้ป่วยก่อน แล้วกดเข้าไปเลือก "แจ้งถูก" หรือ "แจ้งผิด" แถบนี้จะหายไป</div>':'';
-      if(crit) beep(3); else if(fresh&&a.length) beep(2);             // ล้ม = ดังซ้ำจนมีคนยืนยัน · ไม่กลับเตียง = ดังครั้งเดียว
+      if(crit) beep(3); else if(fresh&&a.length) beep(2);             // ล้ม = ดังซ้ำจนมีคนยืนยัน · เตือนก่อนล้ม = ดังเมื่อมีเหตุใหม่
     }).catch(function(e){
       if(e===404) return;                                            // เครื่องยังเป็นเวอร์ชันเก่า
       if(++lost>=3){ bar.style.display='block'; bar.style.background='#b45309';

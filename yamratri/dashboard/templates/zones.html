@@ -23,7 +23,7 @@
 <p>🔒 หน้านี้ต้องดูภาพจริงเพื่อวาดกรอบ — กรอกรหัสที่แถบด้านบนเพื่อปลดล็อก (หมดอายุใน 5 นาที) แล้วโหลดหน้านี้ใหม่</p>
 {% else %}
 <p>กำลังวาด:
- {% for k, label, col in (('bed','เตียง','#ffc107'),('rest','โซฟา/เก้าอี้','#ce93d8'),('door','ประตู','#66bb6a'),('ignore','ของที่ไม่ใช่คน','#9e9e9e')) %}
+ {% for k, label, col in (('bed','เตียง','#ffc107'),('rest','โซฟา/เก้าอี้','#ce93d8'),('door','ประตู','#66bb6a'),('ignore','ไม่ต้องเฝ้า','#9e9e9e')) %}
  <label style="margin-right:12px;white-space:nowrap"><input type="radio" name="kind" value="{{ k }}"{{ ' checked' if k=='bed' else '' }}>
   <span style="display:inline-block;width:12px;height:12px;background:{{ col }};border:1px solid #555"></span> {{ label }}</label>{% endfor %}</p>
 <p id="hint" style="margin-top:0"></p>
@@ -41,7 +41,7 @@
   {% else %}var S={bed:{{ beds_json|default('[]')|safe }}.map(function(b){return b.polygon}),rest:[],door:[],ignore:[],floor:[]};
   {% endif %}var KIND={bed:{n:'เตียง',c:'#ffc107',h:'วาดให้คลุมที่นอนทั้งเตียง'},
     rest:{n:'โซฟา/เก้าอี้',c:'#ce93d8',h:'เอนหรือนอนในกรอบนี้จะไม่แจ้งว่าล้ม วาดเฉพาะเบาะที่นั่ง อย่าให้กินพื้นทางเดิน เพราะถ้าล้มในกรอบนี้ระบบจะไม่แจ้ง'},
-    ignore:{n:'ของที่ไม่ใช่คน',c:'#bdbdbd',h:'สิ่งที่ระบบเห็นเป็นคน เช่นตุ๊กตา ขาโต๊ะ ราวแขวนผ้า วาดให้แนบรอบของชิ้นนั้นพอดี ห้ามคลุมเตียงหรือทางเดิน คนที่ตัวอยู่ในกรอบนี้ทั้งตัวจะไม่ถูกนับ'},
+    ignore:{n:'ไม่ต้องเฝ้า',c:'#bdbdbd',h:'ของที่ระบบเห็นเป็นคน (ตุ๊กตา ขาโต๊ะ ราวแขวนผ้า) หรือเตียงห้องอื่นที่ติดมาในภาพ วาดให้แนบพอดี ห้ามคลุมเตียงหรือทางเดินของห้องนี้ ใครที่ทั้งตัวอยู่ในกรอบนี้จะไม่ถูกเฝ้า'},
     door:{n:'ประตู',c:'#66bb6a',h:'คนที่เข้ามาทางนี้จะไม่ถูกนับเป็นผู้ป่วยที่ลุกจากเตียง วาดเฉพาะช่องประตู อย่าให้ทับเตียง'}}, kind='bed';
   function hint(){document.getElementById('hint').textContent=KIND[kind].n+': '+KIND[kind].h}
   [].forEach.call(document.querySelectorAll('input[name=kind]'),function(r){ if(r.value===kind)r.checked=true;
@@ -72,7 +72,7 @@
       body:JSON.stringify({beds:S.bed.map(function(b,i){return {bed_id:String(i+1),polygon:b}}),rest:S.rest,door:S.door,ignore:S.ignore})})
     .then(function(r){return r.json().then(function(j){return [r.ok,j]})})
     .then(function(x){ if(x[0] && x[1].rest===undefined){ msg.textContent='บันทึกเฉพาะเตียง · โซฟาและประตูยังไม่ถูกบันทึก ต้องรีสตาร์ตระบบบน Jetson ก่อน'; return }
-      msg.textContent = x[0] ? ('✅ บันทึกแล้ว เตียง '+x[1].beds+' · โซฟา/เก้าอี้ '+x[1].rest+' · ประตู '+x[1].door+(x[1].ignore!==undefined?' · ของที่ไม่ใช่คน '+x[1].ignore:'')+(x[1].applied_live?' · ใช้งานทันที':' · รีสตาร์ตระบบเพื่อใช้')) : ('❌ '+(x[1].detail||'ผิดพลาด')) })
+      msg.textContent = x[0] ? ('✅ บันทึกแล้ว เตียง '+x[1].beds+' · โซฟา/เก้าอี้ '+x[1].rest+' · ประตู '+x[1].door+(x[1].ignore!==undefined?' · ไม่ต้องเฝ้า '+x[1].ignore:'')+(x[1].applied_live?' · ใช้งานทันที':' · รีสตาร์ตระบบเพื่อใช้')) : ('❌ '+(x[1].detail||'ผิดพลาด')) })
     .catch(function(){msg.textContent='❌ เชื่อมต่อไม่ได้'}) };
   fetch('/zones/{{ cam }}/suggest',{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(j){sugg=j.polygons||[];draw()});
   document.getElementById('adopt').onclick=function(){ if(!sugg.length){msg.textContent='ไม่มีกรอบที่เสนอสำหรับกล้องนี้ (ไม่มีคนนอนในข้อมูล)';return}

@@ -335,12 +335,13 @@ def test_alarm_api_lists_unconfirmed_only(tmp_path):
            Event(type="NOT_RETURNED", ts=now - 30, camera_id="cam02", room_name="A2", tags=["assisted"]),
            Event(type="FALL", ts=now - 3600, camera_id="cam01", room_name="A1"),
            Event(type="BED_EXIT", ts=now - 5, camera_id="cam01", room_name="A1"),
+           Event(type="BED_EXIT", ts=now - 6, camera_id="cam02", room_name="A2", tags=["assisted"]),
            Event(type="FALL", ts=now - 4, camera_id="cam03", room_name="A3", tags=["unsure"])]
     for e in evs:
         db.insert_event(e)
     client = TestClient(create_app(db, tmp_path, Status(), *AUTH))
     assert client.get("/api/alarms").status_code == 401
     a = client.get("/api/alarms", auth=AUTH).json()
-    assert [(x["type"], x["critical"]) for x in a] == [("NOT_RETURNED", False), ("FALL", True)]
+    assert [(x["type"], x["critical"]) for x in a] == [("BED_EXIT", False), ("NOT_RETURNED", False), ("FALL", True)]
     client.post("/events/%s/label" % evs[0].id, data={"label": "true_positive"}, auth=AUTH)
-    assert [x["type"] for x in client.get("/api/alarms", auth=AUTH).json()] == ["NOT_RETURNED"]
+    assert [x["type"] for x in client.get("/api/alarms", auth=AUTH).json()] == ["BED_EXIT", "NOT_RETURNED"]

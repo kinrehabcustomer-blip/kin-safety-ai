@@ -470,8 +470,11 @@ def create_app(
     def api_alarms(_u: str = Depends(auth)):
         """เหตุที่ยังไม่มีคนกดยืนยันใน 15 นาทีล่าสุด — หน้าเรียลไทม์ใช้ขึ้นแถบแดงและส่งเสียง."""
         now = time.time()
-        rows = [e for t in ("FALL", "ON_FLOOR", "NOT_RETURNED") for e in db.list_events(etype=t, limit=20, label="none")
-                if now - float(e["ts"]) <= 15 * 60 and "unsure" not in (e.get("tags") or []) and not (t == "NOT_RETURNED" and "assisted" in (e.get("tags") or []))]
+        # ล้ม/นอนพื้น = ฉุกเฉิน · ลุกจากเตียง/นั่งขอบเตียง/ไม่กลับเตียง = เตือนก่อนล้ม (ช่วงเฝ้ากลางคืน มีผู้ช่วยอยู่ไม่นับ)
+        rows = [e for t in ("FALL", "ON_FLOOR", "BED_EXIT", "BED_EDGE_RISK", "NOT_RETURNED")
+                for e in db.list_events(etype=t, limit=20, label="none")
+                if now - float(e["ts"]) <= 15 * 60 and "unsure" not in (e.get("tags") or [])
+                and not (t not in ("FALL", "ON_FLOOR") and "assisted" in (e.get("tags") or []))]
         rows.sort(key=lambda e: float(e["ts"]), reverse=True)
         return JSONResponse([{"id": e["id"], "type": e["type"], "type_th": TYPE_TH.get(e["type"], e["type"]),
                               "critical": SEVERITY.get(e["type"]) == "CRITICAL", "room": e.get("room_name") or e["camera_id"],

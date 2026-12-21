@@ -591,6 +591,11 @@ class RulesEngine:
         lying = suspect or (c_angle and c_aspect) or (angle is None and c_aspect)
 
         in_bed = any(point_in_polygon(t.hip, b.bed.polygon) for b in self.beds.values())
+        # ผู้ป่วยของเตียงที่ตัวยังทับเตียงตัวเองเกินครึ่ง = ยังอยู่บนเตียง (ขยับ/พลิกตัว/จุดสะโพกคลาดชั่วขณะ)
+        # ถ้าตกเตียงจริง กรอบตัวจะหลุดออกจากเตียง → กลับมาตรวจล้มตามปกติ
+        own = self.beds.get(t.patient_of or "")
+        if not in_bed and own is not None and self._bed_overlap(det, own.bed.polygon) >= float(f.get("own_bed_overlap", 0.5)):
+            in_bed = True
         if self.zones.floor:
             on_floor_zone = any(point_in_polygon(t.hip, p) for p in self.zones.floor)
         else:
@@ -670,6 +675,17 @@ class RulesEngine:
             events.append(self._fall_event("FALL", ts, t, sum(t.criteria), self._others_present(t, visible),
                                            repeat=False, extra="lost_view" if real else "unsure"))
         return events
+
+    @staticmethod
+    def _bed_overlap(det: Detection, poly) -> float:
+        """สัดส่วนพื้นที่กรอบตัวที่อยู่ในกรอบเตียง (ประมาณด้วยจุด 8x8)."""
+        x1, y1, x2, y2 = det.bbox
+        n, hit = 8, 0
+        for i in range(n):
+            for j in range(n):
+                p = det.norm((x1 + (x2 - x1) * (i + 0.5) / n, y1 + (y2 - y1) * (j + 0.5) / n))
+                hit += point_in_polygon(p, poly)
+        return hit / float(n * n)
 
     @staticmethod
     def _latch(ts: float, cond: bool, since: Optional[float], last: Optional[float], gap: float):
