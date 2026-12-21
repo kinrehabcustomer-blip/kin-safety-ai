@@ -715,3 +715,27 @@ def test_real_fall_at_frame_edge_still_alerts(rules):
     sim.run(3, lambda t: [person(7, (0.93, 0.6), "standing")])
     sim.run(12, lambda t: [person(7, (0.93, 0.85), "lying")])
     assert "FALL" in sim.types() or "ON_FLOOR" in sim.types()
+
+
+# ------------------------------------------------------------------ นอนนิ่งทับเตียงตัวเองบางส่วน (กรอบเตียงวาดไม่ครอบ · cam05 21 ธ.ค. 2569)
+
+def _settle(rules, start=(0.64, 0.5), seconds=40):
+    _, sim = make(rules)
+    sim.run(seconds, lambda t: [person(1, start, "lying")])
+    return sim
+
+
+def test_patient_still_over_part_of_own_bed_is_not_a_fall(rules):
+    d = person(1, (0.70, 0.5), "lying")
+    ov = RulesEngine._bed_overlap(d, ZONES.beds[0].polygon)
+    assert 0.25 <= ov < 0.5, ov                         # กรอบเตียงครอบตัวไม่ถึงครึ่ง = ตัวแก้เดิมไม่ช่วย
+    sim = _settle(rules)
+    sim.run(80, lambda t: [_hip_off(person(1, (0.70, 0.5), "lying"), 0.68)])
+    assert [e.type for e in sim.events if e.type in ("FALL", "ON_FLOOR")] == []
+
+
+def test_patient_sliding_off_bed_still_falls_even_if_partly_over_bed(rules):
+    sim = _settle(rules)
+    sim.run(30, lambda t: [person(1, (0.64, 0.5), "lying")])
+    sim.run(20, lambda t: [_hip_off(person(1, (0.64 + 0.14 * min(1.0, t / 4.0), 0.5 + 0.38 * min(1.0, t / 4.0)), "lying"), 0.68)])
+    assert "FALL" in sim.types() or "ON_FLOOR" in sim.types()

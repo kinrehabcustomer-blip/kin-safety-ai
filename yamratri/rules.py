@@ -71,6 +71,7 @@ class TrackState:
     conf_sum: float = 0.0
     n: int = 0
     history: Deque[Tuple[float, float, float, bool]] = field(default_factory=deque)  # ts, hip_y_px, bbox_h, kp
+    center_hist: Deque[Tuple[float, float, float]] = field(default_factory=deque)    # ts, cx_px, cy_px (ดูว่าตัวนิ่งอยู่ที่เดิมไหม)
     # fall
     drop_ts: Optional[float] = None
     suspect_since: Optional[float] = None
@@ -561,6 +562,11 @@ class RulesEngine:
 
         # history · ใช้ "ขนาดตัว" = ด้านยาวของ bbox เป็นฐานของ drop_ratio
         # (คนยืน = ความสูง bbox ตามสเปก · คนนอนบนเตียง bbox เตี้ย จะไม่ทำให้ขยับนิดเดียวกลายเป็น "ตก")
+        cx, cy = (det.bbox[0] + det.bbox[2]) / 2.0, (det.bbox[1] + det.bbox[3]) / 2.0
+        t.center_hist.append((ts, cx, cy))
+        win = float(f.get("still_seconds", 30))
+        while t.center_hist and ts - t.center_hist[0][0] > win:
+            t.center_hist.popleft()
         t.history.append((ts, hip_px[1], max(det.bbox_h, det.bbox_w), has_kp))
         hist_s = max(float(self.r.tracking.history_seconds), float(f.drop_window_s))
         while t.history and ts - t.history[0][0] > hist_s:
@@ -599,6 +605,10 @@ class RulesEngine:
         # ถ้าตกเตียงจริง กรอบตัวจะหลุดออกจากเตียง → กลับมาตรวจล้มตามปกติ
         own = self.beds.get(t.patient_of or "")
         if not in_bed and own is not None and self._bed_overlap(det, own.bed.polygon) >= float(f.get("own_bed_overlap", 0.5)):
+            in_bed = True
+        # ผู้ป่วยที่ตัวยังทับเตียงตัวเองบางส่วน และตลอด ~30 วินาทีที่ผ่านมาไม่ได้ย้ายที่ (กรอบเตียงวาดไม่ครอบ/พลิกตัวอยู่เดิม)
+        # = นอนอยู่ที่เดิม ไม่ใช่เพิ่งล้ม · คนที่ล้มจริงจะเคลื่อนที่ออกจากเตียงในช่วงนี้
+        if not in_bed and own is not None and self._still_on_bed(ts, t, own.bed.polygon):
             in_bed = True
         if self.zones.floor:
             on_floor_zone = any(point_in_polygon(t.hip, p) for p in self.zones.floor)
@@ -685,6 +695,22 @@ class RulesEngine:
         x1, y1, x2, _ = det.bbox
         w, h = float(det.frame_w), float(det.frame_h)
         return x1 <= margin * w or y1 <= margin * h or x2 >= (1.0 - margin) * w
+
+    def _still_on_bed(self, ts: float, t: TrackState, poly) -> bool:
+        f = self.r.fall
+        win = float(f.get("still_seconds", 30))
+        if win <= 0 or t.det is None:
+            return False
+        x1, y1, x2, y2 = t.det.bbox
+        if ts - t.first_seen < win * 0.9 or not t.center_hist or ts - t.center_hist[0][0] < win * 0.8:
+            return False                                  # ยังดูไม่นานพอจะบอกว่านิ่ง
+        xs = [c[1] for c in t.center_hist]
+        ys = [c[2] for c in t.center_hist]
+        size = max(x2 - x1, y2 - y1, 1.0)
+        moved = max(max(xs) - min(xs), max(ys) - min(ys)) / size
+        if moved > float(f.get("still_max_move", 0.25)):
+            return False
+        return self._bed_overlap(t.det, poly) >= float(f.get("still_min_bed_overlap", 0.25))
 
     @staticmethod
     def _bed_overlap(det: Detection, poly) -> float:
