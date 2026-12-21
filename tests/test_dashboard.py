@@ -21,7 +21,7 @@ class Status:
              "backend": "tensorrt-fp16", "beds": {"1": "OCCUPIED"}, "people": 1},
             {"camera_id": "cam02", "room_name": "102", "online": False, "note": "disabled"}]}
 
-    def preview(self, cid, real=False, width=0):
+    def preview(self, cid, real=False, width=0, plain=False):
         if cid != "cam01":
             return None
         return b"\xff\xd8REAL" if real else b"\xff\xd8SKEL"
@@ -345,3 +345,16 @@ def test_alarm_api_lists_unconfirmed_only(tmp_path):
     assert [(x["type"], x["critical"]) for x in a] == [("BED_EXIT", False), ("NOT_RETURNED", False), ("FALL", True)]
     client.post("/events/%s/label" % evs[0].id, data={"label": "true_positive"}, auth=AUTH)
     assert [x["type"] for x in client.get("/api/alarms", auth=AUTH).json()] == ["BED_EXIT", "NOT_RETURNED"]
+
+
+def test_view_page_plain_images_need_unlock(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(Status, "preview", lambda self, cid, real=False, width=0, plain=False: seen.append((real, plain)) or b"x")
+    client, _ = _unlock_client(tmp_path, monkeypatch)
+    page = client.get("/view", auth=AUTH).text
+    assert 'name="passcode"' in page and "plain=1" not in page
+    assert client.get("/preview/cam01.jpg?plain=1", auth=AUTH).status_code == 403 and seen == []
+    client.post("/unlock", data={"passcode": "open-sesame", "next": "/view"}, auth=AUTH)
+    page = client.get("/view", auth=AUTH).text
+    assert "plain=1" in page and 'name="passcode"' not in page
+    assert client.get("/preview/cam01.jpg?plain=1&w=480", auth=AUTH).status_code == 200 and seen == [(True, True)]

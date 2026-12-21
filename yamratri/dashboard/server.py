@@ -329,12 +329,21 @@ def create_app(
                  if c.get("camera_id")}
         return render(request, "live.html", cams=sorted(cams), names=names)
 
+    @app.get("/view", response_class=HTMLResponse)
+    def view(request: Request, _u: str = Depends(auth)):
+        """ภาพจากกล้องล้วน ไม่มีโครงกระดูก · ต้องปลดล็อกด้วยรหัส และหมดเวลาเอง."""
+        snap = status.snapshot().get("cameras") or []
+        names = {c["camera_id"]: c.get("room_name") or "" for c in snap if c.get("camera_id")}
+        return render(request, "view.html", cams=sorted(names), names=names)
+
     @app.get("/preview/{camera_id}.jpg")
-    def preview(request: Request, camera_id: str, real: int = 0, w: int = 0, _u: str = Depends(auth)):
-        if real and not real_ok(request):
+    def preview(request: Request, camera_id: str, real: int = 0, w: int = 0, plain: int = 0, _u: str = Depends(auth)):
+        if (real or plain) and not real_ok(request):
             raise HTTPException(403, "ภาพจริงต้องปลดล็อกด้วยรหัสก่อน")
         t0 = time.perf_counter()
-        jpg = status.preview(camera_id, real=bool(real), width=max(160, min(1920, w)) if w > 0 else 0)
+        width = max(160, min(1920, w)) if w > 0 else 0
+        jpg = (status.preview(camera_id, real=True, width=width, plain=True) if plain
+               else status.preview(camera_id, real=bool(real), width=width))
         if jpg is None:
             raise HTTPException(404, "no preview")
         # X-Render-Ms: เวลาที่เครื่องใช้เตรียมภาพ — หน้าเรียลไทม์ใช้แยกว่าช้าที่เครื่องหรือช้าที่เครือข่าย

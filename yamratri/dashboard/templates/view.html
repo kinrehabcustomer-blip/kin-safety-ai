@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}ภาพจริง · ยามราตรี{% endblock %}
+{% block content %}
+<style>
+ .vw{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+ .vw.one{grid-template-columns:1fr} .vw.one .t:not(.big){display:none}
+ .vw .t{background:#000;border:1px solid #333;border-radius:6px;overflow:hidden;cursor:zoom-in}
+ .vw .t.big{cursor:zoom-out}
+ .vw .v{position:relative;aspect-ratio:16/9;background:#000}
+ .vw img{width:100%;height:100%;object-fit:contain;display:block}
+ .vw img:not([src]){visibility:hidden}
+ .vw .m{position:absolute;left:0;right:0;bottom:0;padding:6px 8px;background:rgba(0,0,0,.75);color:#ffcc80;font-size:.85em;display:none}
+ .vw .n{font-size:.85em;color:#aaa;padding:3px 8px}
+ @media(max-width:900px){.vw{grid-template-columns:repeat(2,1fr)}}
+</style>
+{% if not real_enabled %}
+<p>ยังไม่ได้ตั้งรหัสดูภาพจริง (DASHBOARD_REAL_PASSCODE ใน .env)</p>
+{% elif not real_on %}
+<form method="post" action="/unlock" style="max-width:520px;padding:14px;border:1px solid #555;border-radius:8px">
+  <input type="hidden" name="next" value="/view">
+  <p style="margin-top:0"><strong>🔒 ภาพจริงจากกล้อง</strong> เห็นหน้าผู้ป่วย ใช้เมื่อจำเป็นเท่านั้น · หมดเวลาเองใน 5 นาที</p>
+  <input type="password" name="passcode" autocomplete="off" required autofocus placeholder="รหัสผู้มีสิทธิ์">
+  <button type="submit">ปลดล็อก</button>
+  {% if unlock_err %}<p style="color:#c62828">รหัสไม่ถูกต้องหรือถูกล็อกชั่วคราว</p>{% endif %}
+</form>
+{% else %}
+<div style="margin-bottom:8px">👁 <strong>ภาพจริง ไม่มีเส้นโครงกระดูก</strong> · เหลือ <span id="left">{{ real_left_min }}</span> นาที แล้วปิดเอง ·
+  กดที่ภาพเพื่อขยายดูกล้องเดียว กดอีกครั้งเพื่อกลับ · <a href="/live">กลับหน้าเรียลไทม์</a></div>
+<div class="vw" id="vw">
+{% for c in cams %}
+  <div class="t" data-cam="{{ c }}"><div class="v"><img alt="ภาพจริง {{ c }}"><div class="m"></div></div>
+    <div class="n">{{ c }}{% if names.get(c) and names.get(c) != c %} · ห้อง {{ names.get(c) }}{% endif %}</div></div>
+{% endfor %}
+</div>
+<script>
+(function(){
+  var LEFT={{ real_left_s|default(300)|int }}, vw=document.getElementById('vw'), big=null, loading=0;
+  var tiles=[].map.call(vw.querySelectorAll('.t'),function(el,i){
+    return {el:el,cam:el.dataset.cam,im:el.querySelector('img'),msg:el.querySelector('.m'),ctl:null,url:'',next:Date.now()+i*120};
+  });
+  function say(t,s){ t.msg.textContent=s||''; t.msg.style.display=s?'block':'none'; }
+  function wipe(){ tiles.forEach(function(t){ if(t.ctl) t.ctl.abort(); t.im.removeAttribute('src'); if(t.url) URL.revokeObjectURL(t.url); t.url=''; }); }
+  function load(t){
+    var ctl=new AbortController(), k=setTimeout(function(){ctl.abort()},20000), w=(t===big)?1280:480;
+    t.ctl=ctl; loading++;
+    fetch('/preview/'+encodeURIComponent(t.cam)+'.jpg?plain=1&w='+w+'&t='+Date.now(),{credentials:'same-origin',cache:'no-store',signal:ctl.signal})
+    .then(function(r){ if(!r.ok){ var e=new Error(); e.status=r.status; throw e; } return r.blob(); })
+    .then(function(b){ if(t.ctl!==ctl) return; var o=t.url; t.url=URL.createObjectURL(b); t.im.src=t.url; if(o) URL.revokeObjectURL(o); say(t,''); t.next=Date.now()+(t===big?300:800);   // กล้องส่งภาพใหม่ราว 2.5 ภาพ/วินาที ขอถี่กว่านี้ไม่ได้ภาพเพิ่ม })
+    .catch(function(e){ if(t.ctl!==ctl) return; t.next=Date.now()+2000;
+      if(e.status===403){ expire(); return; }
+      say(t, e.status===404?'ยังไม่มีภาพจากกล้องนี้':'โหลดไม่สำเร็จ กำลังลองใหม่'); })
+    .then(function(){ clearTimeout(k); loading--; if(t.ctl===ctl) t.ctl=null; });
+  }
+  function pump(){ var now=Date.now();
+    tiles.forEach(function(t){
+      if(t.ctl || t.next>now) return;
+      if(big && t!==big) return;                       // ขยายอยู่ = โหลดเฉพาะกล้องนั้น
+      if(loading<4 || t===big) load(t);
+    }); }
+  tiles.forEach(function(t){ t.el.onclick=function(){
+    tiles.forEach(function(o){ if(o.ctl) o.ctl.abort(); });
+    if(big===t){ big=null; t.el.classList.remove('big'); vw.classList.remove('one'); }
+    else { if(big) big.el.classList.remove('big'); big=t; t.el.classList.add('big'); vw.classList.add('one'); }
+    t.next=0; pump(); }; });
+  function expire(){ wipe(); setTimeout(function(){ location.replace('/view') },1200); }
+  setTimeout(expire, LEFT*1000);
+  setInterval(function(){ var m=Math.max(0,Math.ceil((LEFT-=30)/60)); document.getElementById('left').textContent=m; },30000);
+  document.addEventListener('visibilitychange',function(){ if(document.hidden) wipe(); });   // สลับแท็บ/ล็อกจอ = เอาภาพออก
+  pump(); setInterval(pump,40);
+})();
+</script>
+{% endif %}
+{% endblock %}

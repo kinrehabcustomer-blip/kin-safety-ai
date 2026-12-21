@@ -111,3 +111,15 @@ def test_preview_width_shrinks_but_keeps_mode():
     assert small.shape == real.shape == (360, 640, 3)
     assert small.mean() < 20 and real.mean() > 150
     assert dec(pipe.preview_jpeg(width=4000)).shape == (1080, 1920, 3)   # ไม่ขยายภาพ
+
+
+def test_plain_real_preview_has_no_overlay():
+    import cv2
+
+    frame = np.full((480, 640, 3), 120, np.uint8)
+    pipe = CameraPipeline("cam01", "101", ZONES, load_rules(), _Est([]))
+    pipe.step(FramePacket(frame=frame, ts=1_800_000_000.0, seq=1))
+    dec = lambda b: cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_COLOR).astype(int)  # noqa: E731
+    plain, real = dec(pipe.preview_jpeg(real=True, plain=True)), dec(pipe.preview_jpeg(real=True))
+    assert abs(plain - 120).max() <= 3                       # ภาพล้วน ไม่มีหัวข้อความ/กรอบเตียง
+    assert abs(real - 120).max() > 50                        # แบบเดิมยังวาดทับ

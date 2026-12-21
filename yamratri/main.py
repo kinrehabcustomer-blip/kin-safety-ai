@@ -67,9 +67,9 @@ class StatusBoard:
             "cameras": sorted(cams, key=lambda c: c["camera_id"]),
         }
 
-    def preview(self, camera_id: str, real: bool = False, width: int = 0) -> Optional[bytes]:
+    def preview(self, camera_id: str, real: bool = False, width: int = 0, plain: bool = False) -> Optional[bytes]:
         p = self.pipelines.get(camera_id)
-        return p.preview_jpeg(real=real, width=width) if p else None
+        return p.preview_jpeg(real=real, width=width, plain=plain) if p else None
 
     def raw_frame(self, camera_id: str) -> Optional[bytes]:
         p = self.pipelines.get(camera_id)
