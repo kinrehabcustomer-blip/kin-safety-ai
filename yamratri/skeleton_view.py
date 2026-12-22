@@ -120,6 +120,19 @@ def _draw_cells(img: np.ndarray, cells: Sequence[Tuple[float, float, float, floa
         cv2.circle(img, c, max(2, int(min(cw * w, ch * h) * 0.3)), color, -1, cv2.LINE_AA)
 
 
+def _draw_bed_number(img: np.ndarray, pts: np.ndarray, bed_id: str) -> None:
+    """เลขเตียงตัวใหญ่ที่มุมบนของกรอบ ให้อ่านออกเมื่อย่อภาพ (กรอบชิดขอบภาพ → เลื่อนเข้ามาในภาพ)."""
+    text = str(bed_id)
+    if not text.isascii():          # cv2 วาดตัวอักษรไทยไม่ได้
+        return
+    h, w = img.shape[:2]
+    scale = h / 420.0
+    (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 3)
+    x, y = pts[pts[:, 1].argmin()]
+    x, y = min(max(int(x) - tw // 2, 4), w - tw - 4), min(max(int(y) - 10, th + 6), h - 6)
+    cv2.putText(img, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, BED_COLOR, 3, cv2.LINE_AA)
+
+
 def render_skeleton(
     w: int,
     h: int,
@@ -133,8 +146,11 @@ def render_skeleton(
     highlight: Optional[int] = None,
     event_label: str = "",
     bed_motion: Optional[Dict[str, Dict]] = None,
+    captions: bool = True,
 ) -> np.ndarray:
-    """ภาพพื้นดำ + กรอบเตียง + เส้นแกน. ไม่รับภาพจริงเป็น input — ภาพจริงรั่วเข้ามาไม่ได้."""
+    """ภาพพื้นดำ + กรอบเตียง + เส้นแกน. ไม่รับภาพจริงเป็น input — ภาพจริงรั่วเข้ามาไม่ได้.
+
+    ``captions=False`` → เหลือแค่เลขเตียงตัวใหญ่ (หน้าที่ย่อภาพเล็กจนอ่านตัวหนังสือไม่ออก และแสดงสถานะข้างภาพแทน)."""
     img = np.zeros((h, w, 3), np.uint8)
     texts: List[Tuple[Tuple[int, int], str, int, Tuple[int, int, int]]] = []
 
@@ -143,7 +159,10 @@ def render_skeleton(
             pts = _poly_px(b.polygon, w, h)
             m = (bed_motion or {}).get(b.bed_id) or {}
             _draw_cells(img, m.get("cells") or [], w, h)
-            cv2.polylines(img, [pts], True, BED_COLOR, 2, cv2.LINE_AA)
+            cv2.polylines(img, [pts], True, BED_COLOR, 2 if captions else 3, cv2.LINE_AA)
+            if not captions:
+                _draw_bed_number(img, pts, b.bed_id)
+                continue
             texts.append(((int(pts[0][0]) + 5, int(pts[0][1]) + 2), "เตียง %s" % b.bed_id, 16, BED_COLOR))
             if m.get("state") in ("moving", "shift", "blocked"):
                 texts.append(((int(pts[0][0]) + 5, int(pts[0][1]) + 22), m.get("label", ""), 16, MOVE_COLOR))
@@ -169,6 +188,8 @@ def render_skeleton(
             if LEVEL_RANK[lvl] > LEVEL_RANK[top]:
                 top = lvl
 
+    if not captions:
+        return img
     stamp = datetime.fromtimestamp(ts).strftime("%H:%M:%S") if ts else ""
     head = ("ห้อง %s · " % room if room else "") + stamp
     texts.append(((8, 4), head.strip(" ·"), 18, (255, 255, 255)))

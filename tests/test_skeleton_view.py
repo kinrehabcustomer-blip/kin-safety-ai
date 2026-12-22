@@ -123,3 +123,13 @@ def test_plain_real_preview_has_no_overlay():
     plain, real = dec(pipe.preview_jpeg(real=True, plain=True)), dec(pipe.preview_jpeg(real=True))
     assert abs(plain - 120).max() <= 3                       # ภาพล้วน ไม่มีหัวข้อความ/กรอบเตียง
     assert abs(real - 120).max() > 50                        # แบบเดิมยังวาดทับ
+
+
+def test_bare_view_keeps_body_and_bed_number_but_no_captions():
+    zones = parse_zones({"beds": [{"bed_id": "1", "polygon": [[0.3, 0.02], [0.6, 0.02], [0.6, 0.8], [0.3, 0.8]]},
+                                  {"bed_id": "ก", "polygon": [[0.7, 0.4], [0.9, 0.4], [0.9, 0.8]]}]}, "c")
+    img = render_skeleton(640, 480, [person(1, (0.45, 0.5), "lying")], zones, levels={1: "normal"}, ts=1.0,
+                          room="101", captions=False)
+    assert img[:60, :150].max() == 0 and img[450:].max() == 0      # ไม่มีชื่อห้อง เวลา หรือข้อความท้ายภาพ
+    assert (img == COLORS["normal"]).all(axis=2).any()             # ยังมีเส้นแกน
+    assert img[14:36, 192:300].any()                               # เลขเตียงอยู่ในภาพแม้กรอบชิดขอบบน

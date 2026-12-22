@@ -70,6 +70,7 @@ class CameraPipeline:
         self._preview_lock = threading.Lock()
         self._preview: Optional[np.ndarray] = None          # ภาพจริง + overlay (ดูได้เมื่อปลดล็อกเท่านั้น)
         self._preview_skel: Optional[np.ndarray] = None     # โหมดเส้นแกน (ค่าเริ่มต้นของ dashboard)
+        self._preview_bare: Optional[np.ndarray] = None     # เส้นแกนที่ไม่มีตัวหนังสือ (หน้าภาพรวม/เรียลไทม์แสดงสถานะข้างภาพ)
         self._prev_step_t: Optional[float] = None
 
     # ---------------------------------------------------------- frames
@@ -102,10 +103,13 @@ class CameraPipeline:
                                float(self.rules.tracking.keypoint_conf))
 
         if self.keep_preview:
-            skel = self.skeleton(pkt.frame.shape[1], pkt.frame.shape[0], dets, pkt.ts)
+            h, w = pkt.frame.shape[:2]
+            skel = self.skeleton(w, h, dets, pkt.ts)
+            bare = self.skeleton(w, h, dets, pkt.ts, captions=False)
             with self._preview_lock:
                 self._preview = pkt.frame        # อ้างอิงเฟรมล่าสุด — วาด overlay เมื่อมีคนปลดล็อกขอดูเท่านั้น
                 self._preview_skel = skel
+                self._preview_bare = bare
         for e in events:
             snap = self.annotate(pkt.frame, dets, pkt.ts, highlight=e.track_id, header_extra=e.type)
             skel_snap = self.skeleton(pkt.frame.shape[1], pkt.frame.shape[0], dets, pkt.ts,
@@ -122,13 +126,13 @@ class CameraPipeline:
                         header=header, ts=ts, kp_conf=float(self.rules.tracking.keypoint_conf), highlight=highlight)
 
     def skeleton(self, w: int, h: int, dets: List[Detection], ts: float, highlight: Optional[int] = None,
-                 event_label: str = "") -> np.ndarray:
+                 event_label: str = "", captions: bool = True) -> np.ndarray:
         """ภาพโหมดเส้นแกน (พื้นดำ) — ขัดข้อง → จอดำพร้อมข้อความ ไม่สลับไปภาพจริงเอง."""
         try:
             return render_skeleton(w, h, dets, self.zones, self.engine.bed_status(), self.engine.track_levels(ts),
                                    ts=ts, room=self.room_name, kp_conf=float(self.rules.tracking.keypoint_conf),
                                    highlight=highlight, event_label=event_label,
-                                   bed_motion=self.bed_motion.summary())
+                                   bed_motion=self.bed_motion.summary(), captions=captions)
         except Exception:  # noqa: BLE001
             log.exception("[%s] skeleton view failed", self.camera_id)
             return render_message(w, h, "โหมดเส้นแกนขัดข้อง — ไม่แสดงภาพ", ts)
@@ -149,12 +153,14 @@ class CameraPipeline:
             frame = self._preview
         return encode_jpeg(frame, quality) if frame is not None else None
 
-    def preview_jpeg(self, quality: int = 70, real: bool = False, width: int = 0, plain: bool = False) -> Optional[bytes]:
+    def preview_jpeg(self, quality: int = 70, real: bool = False, width: int = 0, plain: bool = False,
+                     bare: bool = False) -> Optional[bytes]:
         """ค่าเริ่มต้น = โหมดเส้นแกน · ``real=True`` (ต้องผ่านการปลดล็อกที่ dashboard) = ภาพจริง + overlay.
 
+        ``bare`` = เส้นแกนที่ไม่มีตัวหนังสือในภาพ (มีผลเฉพาะโหมดเส้นแกน) ·
         ``width`` > 0 → ย่อภาพให้กว้างไม่เกินค่านี้ (หน้าเรียลไทม์ใช้ภาพเล็ก เปิดดูผ่านเน็ตช้าได้)."""
         with self._preview_lock:
-            skel, frame = self._preview_skel, self._preview
+            skel, frame = (self._preview_bare if bare else self._preview_skel), self._preview
         if real:
             if frame is None:
                 return None

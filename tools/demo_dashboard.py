@@ -37,6 +37,10 @@ from yamratri.types import Event  # noqa: E402
 
 FPS = 2.5
 ZONES = {"beds": [{"bed_id": "1", "polygon": [[0.3, 0.3], [0.65, 0.3], [0.65, 0.8], [0.3, 0.8]]}]}
+FOUR_BEDS = {"beds": ZONES["beds"] + [                          # ห้องรวม 4 เตียง
+    {"bed_id": "2", "polygon": [[0.03, 0.1], [0.25, 0.1], [0.25, 0.45], [0.03, 0.45]]},
+    {"bed_id": "3", "polygon": [[0.72, 0.08], [0.97, 0.12], [0.97, 0.45], [0.72, 0.42]]},
+    {"bed_id": "4", "polygon": [[0.75, 0.55], [0.98, 0.58], [0.98, 0.98], [0.75, 0.95]]}]}
 LYING = person(1, (0.47, 0.55), "lying", body=160)
 ON_FLOOR = person(1, (0.18, 0.88), "lying", body=170)
 TUCK_IN = 16                                      # วินาทีแรก YOLO เห็นคนเข้านอน แล้วค่อยห่มผ้า
@@ -59,6 +63,10 @@ ROOMS = [
     (lambda t: leg(t, False), lambda t: [LYING] if t < TUCK_IN else []),           # ชายผ้าห่มห้อย
     (lambda t: dict(body=(300, 260)),                                              # ผู้ดูแลอยู่ข้างเตียง
      lambda t: [LYING] + ([person(9, (0.75, 0.55), "standing")] if t > TUCK_IN else [])),
+    None,                                                                          # กล้องหลุด
+    (lambda t: {}, lambda t: []),                                                  # เตียงว่าง
+    (lambda t: dict(body=(300, 260)), lambda t: [LYING] if t < TUCK_IN else []),   # นอนนิ่งใต้ผ้าห่ม
+    (lambda t: {}, lambda t: [person(1, (0.47, 0.55), "sitting_bed", body=170)]),  # นั่งบนเตียง
 ]
 
 
@@ -121,15 +129,17 @@ def main() -> int:
         past_events(db, Path(tmp), rng, args.fall)
         rec = Recorder(Path(tmp), db, pre_seconds=2, post_seconds=2)
         board = StatusBoard("shadow")
-        for i, (_, dets) in enumerate(ROOMS, 1):
-            cid = "cam%02d" % i
-            board.pipelines[cid] = CameraPipeline(cid, "จำลอง %d" % i, parse_zones(ZONES, cid), rules, Script(dets), rec, db)
+        for i, room in enumerate(ROOMS, 1):
+            if room is None:
+                continue
+            cid, dets = "cam%02d" % i, room[1]
+            board.pipelines[cid] = CameraPipeline(cid, "จำลอง %d" % i, parse_zones(FOUR_BEDS if i in (4, 7) else ZONES, cid), rules, Script(dets), rec, db)
         board.static["cam06"] = {"camera_id": "cam06", "room_name": "จำลอง 6", "online": False, "fps": None,
                                  "offline_seconds": 3960, "beds": {"1": "VACANT"}}
         t0 = time.time() - 60
 
         def step_all(ts: float, seq: int) -> None:
-            for (draw, _), p in zip(ROOMS, board.pipelines.values()):
+            for (draw, _), p in zip(filter(None, ROOMS), board.pipelines.values()):
                 p.estimator.t = ts - t0
                 p.step(FramePacket(bed_scene(noise, **draw(ts - t0)), ts, seq))
 
@@ -147,7 +157,7 @@ def main() -> int:
         for k, p in enumerate(board.pipelines.values()):      # แท่งการขยับย้อนหลัง (ตัวเลขสุ่มสำหรับ demo)
             v = p.bed_motion._views["1"]
             m = int(time.time() // 60)
-            old = [[m - j, float(rng.choice([0, 0, 0, 3, 7, 15 + 4 * k]))] for j in range(29, 1, -1)]
+            old = [[m - j, float(rng.choice([0, 0, 0, 3, 7, 15 + 2 * k]))] for j in range(29, 1, -1)]
             v.minutes.extendleft(reversed(old))
 
         def run() -> None:

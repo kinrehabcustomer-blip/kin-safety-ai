@@ -21,7 +21,7 @@ class Status:
              "backend": "tensorrt-fp16", "beds": {"1": "OCCUPIED"}, "people": 1},
             {"camera_id": "cam02", "room_name": "102", "online": False, "note": "disabled"}]}
 
-    def preview(self, cid, real=False, width=0, plain=False):
+    def preview(self, cid, real=False, width=0, plain=False, bare=False):
         if cid != "cam01":
             return None
         return b"\xff\xd8REAL" if real else b"\xff\xd8SKEL"
@@ -243,7 +243,7 @@ def test_delete_event_entirely(env, tmp_path):
 def test_live_page_real_buttons_locked_then_unlocked(tmp_path, monkeypatch):
     client, _ = _unlock_client(tmp_path, monkeypatch)
     t = client.get("/live", auth=AUTH).text
-    assert 'class="rb"' in t and "🔒" in t and 'id="unlockbox"' in t       # ยังล็อก → ปุ่มขอรหัส
+    assert 'class="rb"' in t and "M6 11h12v9H6z" in t and 'id="unlockbox"' in t       # ยังล็อก → ปุ่มขอรหัส
     assert "REAL_ON=false" in t
     client.post("/unlock", data={"passcode": "open-sesame", "next": "/live"}, auth=AUTH)
     t = client.get("/live", auth=AUTH).text
@@ -343,6 +343,7 @@ def test_alarm_api_lists_unconfirmed_only(tmp_path):
     assert client.get("/api/alarms").status_code == 401
     a = client.get("/api/alarms", auth=AUTH).json()
     assert [(x["type"], x["critical"]) for x in a] == [("BED_EXIT", False), ("NOT_RETURNED", False), ("FALL", True)]
+    assert all(x["camera"] for x in a)                                   # หน้าเรียลไทม์ใช้ใส่กรอบแดงให้ถูกห้อง
     client.post("/events/%s/label" % evs[0].id, data={"label": "true_positive"}, auth=AUTH)
     assert [x["type"] for x in client.get("/api/alarms", auth=AUTH).json()] == ["BED_EXIT", "NOT_RETURNED"]
 
@@ -388,3 +389,20 @@ def test_timeline_and_static_files(tmp_path):
     assert client.get("/static/../server.py").status_code == 404
     page = client.get("/", auth=AUTH).text
     assert "https://" not in page                         # เครื่องอยู่ใน LAN ต้องไม่พึ่งอินเทอร์เน็ต
+
+
+def test_bare_preview_is_skeleton_only_and_real_still_needs_unlock(tmp_path, monkeypatch):
+    seen = []
+    client, _ = _unlock_client(tmp_path, monkeypatch)
+    monkeypatch.setattr(Status, "preview", lambda self, cid, real=False, width=0, plain=False, bare=False:
+                        seen.append((real, plain, bare)) or b"x")
+    assert client.get("/preview/cam01.jpg?bare=1&w=480", auth=AUTH).status_code == 200
+    for q in ("bare=1&real=1", "bare=1&plain=1"):
+        assert client.get("/preview/cam01.jpg?" + q, auth=AUTH).status_code == 403
+    assert seen == [(False, False, True)]
+
+
+def test_live_page_lists_every_room_with_its_own_status_box(env):
+    client = env[0]
+    t = client.get("/live", auth=AUTH).text
+    assert 'id="mv_cam01"' in t and 'id="mv_cam02"' in t and 'class="fit"' in t and "--n:2" in t

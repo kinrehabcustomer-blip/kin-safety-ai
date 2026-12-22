@@ -34,7 +34,7 @@
   {% set risks = c.risks or [] %}
   <article class="room{{ ' hot' if risks }}{{ ' crit' if active|selectattr('camera_id', 'equalto', c.camera_id)|list }}{{ ' down' if not c.online }}" id="r_{{ c.camera_id }}">
     <div class="pic">{{ 'กำลังโหลดภาพ' if c.online else 'ไม่มีภาพ' }}
-      {% if c.online %}<img data-src="/preview/{{ c.camera_id }}.jpg?w=480{{ '&real=1' if real_on else '' }}" src="/preview/{{ c.camera_id }}.jpg?w=480{{ '&real=1' if real_on else '' }}&t={{ now|int }}" alt="{{ 'ภาพจริง' if real_on else 'ภาพเส้นแกน' }} ห้อง {{ c.room_name }}" onerror="this.style.visibility='hidden'">{% endif %}</div>
+      {% if c.online %}<img data-src="/preview/{{ c.camera_id }}.jpg?w=480{{ '&real=1' if real_on else '&bare=1' }}" src="/preview/{{ c.camera_id }}.jpg?w=480{{ '&real=1' if real_on else '&bare=1' }}&t={{ now|int }}" alt="{{ 'ภาพจริง' if real_on else 'ภาพเส้นแกน' }} ห้อง {{ c.room_name }}" onerror="this.style.visibility='hidden'">{% endif %}</div>
     <div data-part="room_{{ c.camera_id }}" style="display:contents">
     <div class="hd"><h3>ห้อง {{ c.room_name }}</h3>
       <span class="st{{ ' off' if not c.online }}">{{ 'ออนไลน์' if c.online else 'ออฟไลน์' }}{% if not c.online and c.offline_seconds %} {{ (c.offline_seconds/60)|round|int }} นาที{% endif %}</span>

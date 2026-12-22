@@ -8,7 +8,7 @@
 <script>try{ if(localStorage.getItem('yr_theme')==='light') document.documentElement.dataset.theme='light'; }catch(e){}</script>
 <link rel="stylesheet" href="/static/app.css?v={{ css_v }}">
 </head>
-<body>
+<body class="{% block page %}{% endblock %}">
 {% set path = request.url.path if request is defined else '/' %}
 <div class="app">
 <header class="rail">

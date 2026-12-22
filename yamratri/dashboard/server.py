@@ -88,7 +88,8 @@ def _skel_rel(rel: Optional[str]) -> Optional[str]:
 class StatusProvider(Protocol):
     def snapshot(self) -> Dict[str, Any]: ...
 
-    def preview(self, camera_id: str, real: bool = False, width: int = 0) -> Optional[bytes]: ...
+    def preview(self, camera_id: str, real: bool = False, width: int = 0, plain: bool = False,
+                bare: bool = False) -> Optional[bytes]: ...
 
 
 class FileStatus:
@@ -106,7 +107,8 @@ class FileStatus:
             data["stale"] = True
         return data
 
-    def preview(self, camera_id: str, real: bool = False, width: int = 0) -> Optional[bytes]:
+    def preview(self, camera_id: str, real: bool = False, width: int = 0, plain: bool = False,
+                bare: bool = False) -> Optional[bytes]:
         return None
 
 
@@ -376,7 +378,8 @@ def create_app(
         cams = [c.get("camera_id") for c in (status.snapshot().get("cameras") or []) if c.get("camera_id")]
         names = {c["camera_id"]: c.get("room_name") or "" for c in (status.snapshot().get("cameras") or [])
                  if c.get("camera_id")}
-        return render(request, "live.html", cams=sorted(cams), names=names, own_unlock=True)
+        cols = 1 if len(cams) == 1 else 2 if len(cams) <= 4 else 3 if len(cams) <= 9 else 4
+        return render(request, "live.html", cams=sorted(cams), names=names, own_unlock=True, cols=cols)
 
     @app.get("/view", response_class=HTMLResponse)
     def view(request: Request, _u: str = Depends(auth)):
@@ -386,12 +389,14 @@ def create_app(
         return render(request, "view.html", cams=sorted(names), names=names, own_unlock=True)
 
     @app.get("/preview/{camera_id}.jpg")
-    def preview(request: Request, camera_id: str, real: int = 0, w: int = 0, plain: int = 0, _u: str = Depends(auth)):
+    def preview(request: Request, camera_id: str, real: int = 0, w: int = 0, plain: int = 0, bare: int = 0,
+                _u: str = Depends(auth)):
         if (real or plain) and not real_ok(request):
             raise HTTPException(403, "ภาพจริงต้องปลดล็อกด้วยรหัสก่อน")
         t0 = time.perf_counter()
         width = max(160, min(1920, w)) if w > 0 else 0
         jpg = (status.preview(camera_id, real=True, width=width, plain=True) if plain
+               else status.preview(camera_id, bare=True, width=width) if bare and not real
                else status.preview(camera_id, real=bool(real), width=width))
         if jpg is None:
             raise HTTPException(404, "no preview")
@@ -536,6 +541,7 @@ def create_app(
         rows.sort(key=lambda e: float(e["ts"]), reverse=True)
         return JSONResponse([{"id": e["id"], "type": e["type"], "type_th": TYPE_TH.get(e["type"], e["type"]),
                               "critical": SEVERITY.get(e["type"]) == "CRITICAL", "room": e.get("room_name") or e["camera_id"],
+                              "camera": e["camera_id"],
                               "bed": e.get("bed_id") or "", "time": _fmt_ts(e["ts"])} for e in rows])
 
     @app.get("/api/status")
