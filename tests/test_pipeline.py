@@ -90,3 +90,33 @@ def test_room_name_change_applies_to_new_events_without_reset():
     assert p.engine is eng and eng.room_name == p.status()["room_name"] == p.system_event("CAMERA_OFFLINE").room_name == "ห้อง A1"
     p.step(FramePacket(np.zeros((480, 640, 3), np.uint8), 1_800_000_000.0, 1))
     assert p.preview_jpeg(real=True)                       # ชื่อไทยต้องไม่ทำให้วาดภาพพัง
+
+
+def test_preview_jpeg_is_reused_until_a_new_frame_arrives(monkeypatch):
+    """เฟรมเดิม → ใช้ JPEG เดิม ไม่วาด/บีบซ้ำ · เฟรมใหม่ → วาดใหม่ · frame_seq นับเฟรมที่เก็บไว้ดู."""
+    import yamratri.pipeline as pl
+    from yamratri.config import Zones
+
+    class E:
+        backend = "fake"
+
+        def infer(self, frame):
+            return []
+
+    p = CameraPipeline("cam01", "CH1", Zones("cam01"), load_rules(), E())
+    assert p.frame_seq() == 0 and p.preview_jpeg(real=True, plain=True) is None
+    calls = []
+    real_encode = pl.encode_jpeg
+    monkeypatch.setattr(pl, "encode_jpeg", lambda img, q=70: calls.append(1) or real_encode(img, q))
+    p.step(FramePacket(np.zeros((480, 640, 3), np.uint8), 1_800_000_000.0, 1))
+    assert p.frame_seq() == 1
+    del calls[:]                                           # ไม่นับการบีบภาพของ snapshot ในตัว step
+    a = p.preview_jpeg(real=True, plain=True, width=480)
+    b = p.preview_jpeg(real=True, plain=True, width=480)
+    assert a and a == b and len(calls) == 1                # ครั้งที่สองมาจากแคช
+    p.preview_jpeg(real=True, plain=True, width=320)       # ขนาดอื่น = ภาพอื่น
+    assert len(calls) == 2
+    p.step(FramePacket(np.zeros((480, 640, 3), np.uint8), 1_800_000_000.4, 2))
+    assert p.frame_seq() == 2
+    p.preview_jpeg(real=True, plain=True, width=480)
+    assert len(calls) == 3                                 # เฟรมใหม่ → วาดใหม่

@@ -70,6 +70,9 @@ class CameraPipeline:
         self._preview_lock = threading.Lock()
         self._preview: Optional[np.ndarray] = None          # ภาพจริง + overlay (ดูได้เมื่อปลดล็อกเท่านั้น)
         self._preview_skel: Optional[np.ndarray] = None     # โหมดเส้นแกน (ค่าเริ่มต้นของ dashboard)
+        self._preview_seq = 0                                # นับเฟรมที่เก็บไว้ดู · เฟรมเดิม = ใช้ JPEG เดิม ไม่วาด/บีบซ้ำ
+        self._jpeg_cache: Dict[tuple, bytes] = {}
+        self._jpeg_cache_seq = -1
         self._preview_bare: Optional[np.ndarray] = None     # เส้นแกนที่ไม่มีตัวหนังสือ (หน้าภาพรวม/เรียลไทม์แสดงสถานะข้างภาพ)
         self._prev_step_t: Optional[float] = None
 
@@ -110,6 +113,7 @@ class CameraPipeline:
                 self._preview = pkt.frame        # อ้างอิงเฟรมล่าสุด — วาด overlay เมื่อมีคนปลดล็อกขอดูเท่านั้น
                 self._preview_skel = skel
                 self._preview_bare = bare
+                self._preview_seq += 1
         for e in events:
             snap = self.annotate(pkt.frame, dets, pkt.ts, highlight=e.track_id, header_extra=e.type)
             skel_snap = self.skeleton(pkt.frame.shape[1], pkt.frame.shape[0], dets, pkt.ts,
@@ -159,8 +163,12 @@ class CameraPipeline:
 
         ``bare`` = เส้นแกนที่ไม่มีตัวหนังสือในภาพ (มีผลเฉพาะโหมดเส้นแกน) ·
         ``width`` > 0 → ย่อภาพให้กว้างไม่เกินค่านี้ (หน้าเรียลไทม์ใช้ภาพเล็ก เปิดดูผ่านเน็ตช้าได้)."""
+        key = (bool(real), bool(plain), bool(bare), int(width), int(quality))
         with self._preview_lock:
             skel, frame = (self._preview_bare if bare else self._preview_skel), self._preview
+            seq = self._preview_seq
+            if self._jpeg_cache_seq == seq and key in self._jpeg_cache:
+                return self._jpeg_cache[key]
         if real:
             if frame is None:
                 return None
@@ -170,7 +178,19 @@ class CameraPipeline:
             img = skel
         if img is None:
             return None
-        return encode_jpeg(fit_width(img, width), quality)
+        jpg = encode_jpeg(fit_width(img, width), quality)
+        if jpg is not None:
+            with self._preview_lock:
+                if self._jpeg_cache_seq != seq:      # เฟรมใหม่แล้ว → ทิ้งภาพเก่าทั้งหมด (เก็บเฉพาะเฟรมล่าสุด)
+                    self._jpeg_cache, self._jpeg_cache_seq = {}, seq
+                if seq == self._preview_seq:
+                    self._jpeg_cache[key] = jpg
+        return jpg
+
+    def frame_seq(self) -> int:
+        """เลขเฟรมล่าสุดที่เก็บไว้ดู — หน้าเว็บส่งกลับมาเพื่อขอเฉพาะภาพที่ใหม่กว่านี้."""
+        with self._preview_lock:
+            return self._preview_seq
 
     # ---------------------------------------------------------- events
     def handle_event(self, e: Event, snapshot: Optional[np.ndarray], skel_snapshot: Optional[np.ndarray] = None) -> None:

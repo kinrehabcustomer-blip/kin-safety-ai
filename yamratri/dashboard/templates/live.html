@@ -42,7 +42,7 @@
   var tiles=[].map.call(wall.querySelectorAll('img'),function(im,i){
     var t=im.closest('.t');
     return {cam:im.dataset.cam,im:im,box:t,msg:t.querySelector('.m'),btn:t.querySelector('.rb'),
-            real:false,ctl:null,next:Date.now()+i*80,url:'',w:640};
+            real:false,ctl:null,next:Date.now()+i*80,url:'',w:640,seq:-1};
   });
   function say(t,text){ t.msg.textContent=text||''; t.msg.style.display=text?'block':'none'; }
   function show(t,blob){
@@ -51,7 +51,7 @@
     if(old) URL.revokeObjectURL(old);
   }
   function setReal(t,on){
-    t.real=on;
+    t.real=on; t.seq=-1;                            // เปลี่ยนโหมด = ขอภาพใหม่ทันที ไม่รอเฟรมถัดไป
     if(t.btn) t.btn.querySelector('span').textContent=on?'กลับเป็นเส้นแกน':'ภาพจริง';
     t.box.classList.toggle('real',on);
     if(t.ctl) t.ctl.abort();                        // ทิ้งภาพเก่าที่ค้างอยู่ ไม่ต้องรอให้เสร็จก่อน
@@ -63,9 +63,13 @@
     var ctl=new AbortController(), real=t.real, began=Date.now();
     var slow=setTimeout(function(){ctl.abort()},45000);
     t.ctl=ctl; loading++;
-    fetch('/preview/'+encodeURIComponent(t.cam)+'.jpg?w='+t.w+'&t='+began+(real?'&real=1':'&bare=1'),
+    fetch('/preview/'+encodeURIComponent(t.cam)+'.jpg?w='+t.w+'&t='+began+(real?'&real=1':'&bare=1')+'&since='+t.seq,
           {credentials:'same-origin',cache:'no-store',signal:ctl.signal}).then(function(r){
       if(!r.ok){ var e=new Error('http'); e.status=r.status; throw e; }
+      if(r.status===204){                                        // ยังไม่มีเฟรมใหม่จากกล้อง — ไม่โหลดภาพซ้ำ ถามใหม่อีกครู่
+        if(t.ctl===ctl) t.next=Date.now()+120; return;
+      }
+      var sq=r.headers.get('X-Frame-Seq'); if(sq!==null) t.seq=+sq;
       var ms=+r.headers.get('X-Render-Ms')||0;
       return r.blob().then(function(b){
         if(t.ctl!==ctl) return;
@@ -114,7 +118,7 @@
   // กดภาพหรือกดป้ายเตือน = ขยายห้องนั้น · กดซ้ำหรือ Esc = กลับไปดูทุกห้อง
   function zoom(t){ big=t; wall.classList.toggle('one',!!t);
     tiles.forEach(function(o){ o.box.classList.toggle('big',o===t); o.im.parentNode.title=o===t?'กดเพื่อกลับไปดูทุกห้อง':'กดเพื่อขยาย'; });
-    if(t){ t.w=1280; t.next=0; pump(); } }
+    if(t){ t.w=1280; t.seq=-1; t.next=0; pump(); } }
   tiles.forEach(function(t){ t.im.parentNode.onclick=function(){ zoom(big===t?null:t); }; });
   document.addEventListener('keydown',function(e){ if(e.key==='Escape'&&big) zoom(null); });
   tiles.forEach(function(t){ if(!t.real) say(t,'กำลังโหลด…'); });

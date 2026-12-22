@@ -390,19 +390,26 @@ def create_app(
 
     @app.get("/preview/{camera_id}.jpg")
     def preview(request: Request, camera_id: str, real: int = 0, w: int = 0, plain: int = 0, bare: int = 0,
-                _u: str = Depends(auth)):
+                since: int = -1, _u: str = Depends(auth)):
         if (real or plain) and not real_ok(request):
             raise HTTPException(403, "ภาพจริงต้องปลดล็อกด้วยรหัสก่อน")
         t0 = time.perf_counter()
         width = max(160, min(1920, w)) if w > 0 else 0
+        # since = เลขเฟรมที่หน้าเว็บมีอยู่แล้ว · ยังไม่มีเฟรมใหม่ → 204 ทันที ไม่วาด/บีบภาพซ้ำ
+        seq_of = getattr(status, "frame_seq", None)
+        seq = seq_of(camera_id) if seq_of else None
+        if since >= 0 and seq is not None and seq == since:
+            return Response(status_code=204, headers={"Cache-Control": "no-store", "X-Frame-Seq": str(seq)})
         jpg = (status.preview(camera_id, real=True, width=width, plain=True) if plain
                else status.preview(camera_id, bare=True, width=width) if bare and not real
                else status.preview(camera_id, real=bool(real), width=width))
         if jpg is None:
             raise HTTPException(404, "no preview")
         # X-Render-Ms: เวลาที่เครื่องใช้เตรียมภาพ — หน้าเรียลไทม์ใช้แยกว่าช้าที่เครื่องหรือช้าที่เครือข่าย
-        return Response(jpg, media_type="image/jpeg", headers={
-            "Cache-Control": "no-store", "X-Render-Ms": "%.0f" % ((time.perf_counter() - t0) * 1000)})
+        hdr = {"Cache-Control": "no-store", "X-Render-Ms": "%.0f" % ((time.perf_counter() - t0) * 1000)}
+        if seq is not None:
+            hdr["X-Frame-Seq"] = str(seq)
+        return Response(jpg, media_type="image/jpeg", headers=hdr)
 
     @app.get("/events", response_class=HTMLResponse)
     def events(

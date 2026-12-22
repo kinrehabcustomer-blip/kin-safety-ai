@@ -72,6 +72,10 @@ class StatusBoard:
         p = self.pipelines.get(camera_id)
         return p.preview_jpeg(real=real, width=width, plain=plain, bare=bare) if p else None
 
+    def frame_seq(self, camera_id: str) -> Optional[int]:
+        p = self.pipelines.get(camera_id)
+        return p.frame_seq() if p else None
+
     def raw_frame(self, camera_id: str) -> Optional[bytes]:
         p = self.pipelines.get(camera_id)
         return p.raw_jpeg() if p else None

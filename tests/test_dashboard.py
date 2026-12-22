@@ -406,3 +406,22 @@ def test_live_page_lists_every_room_with_its_own_status_box(env):
     client = env[0]
     t = client.get("/live", auth=AUTH).text
     assert 'id="mv_cam01"' in t and 'id="mv_cam02"' in t and 'class="fit"' in t and "--n:2" in t
+
+
+def test_preview_since_skips_unchanged_frames(tmp_path, monkeypatch):
+    """หน้าเว็บส่งเลขเฟรมที่มีอยู่แล้วมา · ไม่มีเฟรมใหม่ → 204 ไม่วาดภาพ · มีใหม่/เครื่องรีสตาร์ต → ส่งภาพ + เลขใหม่."""
+    seen, seq = [], {"n": 5}
+    monkeypatch.setattr(Status, "frame_seq", lambda self, cid: seq["n"], raising=False)
+    monkeypatch.setattr(Status, "preview", lambda self, cid, real=False, width=0, plain=False, bare=False:
+                        seen.append(cid) or b"\xff\xd8SKEL")
+    app = create_app(EventDB(tmp_path / "events.db"), tmp_path, Status(), *AUTH)
+    client = TestClient(app)
+    r = client.get("/preview/cam01.jpg?bare=1", auth=AUTH)                 # ไม่ส่ง since = เหมือนเดิม
+    assert r.status_code == 200 and r.headers["X-Frame-Seq"] == "5"
+    r = client.get("/preview/cam01.jpg?bare=1&since=5", auth=AUTH)
+    assert r.status_code == 204 and r.headers["X-Frame-Seq"] == "5" and len(seen) == 1
+    seq["n"] = 6
+    assert client.get("/preview/cam01.jpg?bare=1&since=5", auth=AUTH).status_code == 200
+    seq["n"] = 1                                                            # service รีสตาร์ต เลขเริ่มใหม่
+    assert client.get("/preview/cam01.jpg?bare=1&since=6", auth=AUTH).status_code == 200
+    assert client.get("/preview/cam01.jpg?real=1&since=1", auth=AUTH).status_code == 403   # ยังต้องปลดล็อกเหมือนเดิม
