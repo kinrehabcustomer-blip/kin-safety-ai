@@ -80,6 +80,10 @@ class TrackState:
     lying_last: Optional[float] = None
     not_lying_since: Optional[float] = None
     fall_check_since: Optional[float] = None   # สงสัยว่าล้มแต่หลักฐานอ่อน → กำลังตรวจซ้ำ
+    brief: Optional[tuple] = None              # (เริ่ม, det, criteria) เห็นท่าล้มแต่ไม่เข้าเกณฑ์แจ้ง → รอบันทึกเงียบ
+    brief_since: Optional[float] = None
+    brief_last: Optional[float] = None
+    brief_done: bool = False                   # ช่วงนี้บันทึก/แจ้งไปแล้ว
     fallen: Optional[str] = None               # "FALL" / "ON_FLOOR" ขณะยังอยู่บนพื้น
     last_alert: float = 0.0
     criteria: Tuple[bool, bool, bool] = (False, False, False)
@@ -600,7 +604,7 @@ class RulesEngine:
         suspect = n_crit >= int(f.min_criteria)
         lying = suspect or (c_angle and c_aspect) or (angle is None and c_aspect)
 
-        in_bed = any(point_in_polygon(t.hip, b.bed.polygon) for b in self.beds.values())
+        in_bed = hip_in_bed = any(point_in_polygon(t.hip, b.bed.polygon) for b in self.beds.values())
         # ผู้ป่วยของเตียงที่ตัวยังทับเตียงตัวเองเกินครึ่ง = ยังอยู่บนเตียง (ขยับ/พลิกตัว/จุดสะโพกคลาดชั่วขณะ)
         # ถ้าตกเตียงจริง กรอบตัวจะหลุดออกจากเตียง → กลับมาตรวจล้มตามปกติ
         own = self.beds.get(t.patient_of or "")
@@ -647,6 +651,26 @@ class RulesEngine:
                     log.info("[%s] track %s maybe fallen — rechecking (conf=%.2f)", self.camera_id, t.track_id, det.conf)
             elif lying_s >= float(f.on_floor_seconds) and floor_ok:
                 etype = "ON_FLOOR"
+            # ท่าล้มที่สะโพกอยู่นอกเตียง แต่ไม่ถึงเกณฑ์แจ้ง (สั้นเกินไป หรือกรอบตัวยังซ้อนเตียง) → บันทึกเงียบ เดิมทิ้งไปเฉย ๆ
+            brief_s = float(f.get("brief_seconds", 0.0))
+            # กรอบตัวยังซ้อนเตียง (floor_ok=False) บันทึกเฉพาะตัวที่เพิ่งโผล่มาในท่านี้ · ตัวที่นอนอยู่เดิมไม่บันทึก
+            newborn = (t.brief_since or ts) - t.first_seen < 3.0
+            beside = (brief_s > 0 and suspect and on_floor_zone and not on_rest and not hip_in_bed
+                      and (floor_ok or newborn))
+            t.brief_since, t.brief_last = self._latch(ts, beside, t.brief_since, t.brief_last, gap)
+            if etype or t.fall_check_since is not None:
+                t.brief, t.brief_done = None, True          # มีบันทึกจากทาง FALL/ตรวจซ้ำอยู่แล้ว
+            elif t.brief_since is None:
+                if t.brief is not None:
+                    events.append(self._brief_event(t, visible))
+                t.brief_done = False
+            elif not t.brief_done:
+                if t.brief_last == ts and ts - t.brief_since >= brief_s:
+                    t.brief = (t.brief_since, det, t.criteria)
+                # ถูกนับว่ายังอยู่บนเตียงแต่ค้างท่านี้นาน → บันทึกเลย ไม่ต้องรอลุก
+                if t.brief is not None and not floor_ok and ts - t.brief_since >= float(f.on_floor_seconds):
+                    events.append(self._brief_event(t, visible))
+                    t.brief_done = True
             checked = t.fall_check_since is not None
             if etype:
                 t.fall_check_since = None
@@ -682,6 +706,8 @@ class RulesEngine:
         """กำลังตรวจซ้ำแล้วตัวหายจากภาพ: คนที่เห็นมาก่อนหรือเพิ่งตกเร็ว → แจ้ง · กรอบที่โผล่แวบเดียว → บันทึกอย่างเดียว."""
         events: List[Event] = []
         for t in self.tracks.values():
+            if t.brief is not None and ts - t.last_seen > float(self.r.tracking.track_lost_seconds):
+                events.append(self._brief_event(t, visible))      # ท่าล้มสั้น ๆ แล้วหายจากภาพ
             if t.fall_check_since is None or ts - t.last_seen <= float(self.r.tracking.track_lost_seconds):
                 continue
             real = t.drop_ts is not None or t.patient_of is not None or t.last_seen - t.first_seen >= 10.0
@@ -689,6 +715,18 @@ class RulesEngine:
             events.append(self._fall_event("FALL", ts, t, sum(t.criteria), self._others_present(t, visible),
                                            repeat=False, extra="lost_view" if real else "unsure"))
         return events
+
+    def _brief_event(self, t: TrackState, visible: List[TrackState]) -> Event:
+        start, det, criteria = t.brief  # type: ignore[misc]
+        t.brief = None
+        now_det, now_criteria = t.det, t.criteria
+        t.det, t.criteria = det, criteria                          # ใช้กรอบตอนอยู่ในท่าล้ม ไม่ใช่ตอนลุกแล้ว
+        e = self._fall_event("FALL", start, t, sum(criteria), self._others_present(t, visible),
+                             repeat=False, extra="unsure")
+        t.det, t.criteria = now_det, now_criteria
+        e.tags.insert(1, "brief")
+        log.info("[%s] track %s brief fall posture — recorded without alert", self.camera_id, t.track_id)
+        return e
 
     @staticmethod
     def _at_edge(det: Detection, margin: float = 0.01) -> bool:
@@ -780,8 +818,12 @@ class RulesEngine:
         key = "%s:%s" % (e.type, e.bed_id) if e.type == "NOT_RETURNED" else e.type
         if "unsure" in e.tags:
             key += ":unsure"                 # เหตุที่ไม่ส่งเสียงต้องไม่ไปกลืนการล้มจริงที่ตามมา
+        wait = float(self.r.alert.cooldown_seconds)
+        if "brief" in e.tags:
+            key += ":brief"                  # บันทึกท่าชั่วครู่: กล้องละไม่เกิน 1 รายการต่อ 5 นาที กันรายการท่วมหน้าเว็บ
+            wait = max(wait, 300.0)
         last = self._last_emit.get(key)
-        if last is not None and e.ts - last < float(self.r.alert.cooldown_seconds):
+        if last is not None and e.ts - last < wait:
             log.info("[%s] %s suppressed by cooldown", self.camera_id, e.type)
             return False
         self._last_emit[key] = e.ts

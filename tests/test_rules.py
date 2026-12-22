@@ -739,3 +739,45 @@ def test_patient_sliding_off_bed_still_falls_even_if_partly_over_bed(rules):
     sim.run(30, lambda t: [person(1, (0.64, 0.5), "lying")])
     sim.run(20, lambda t: [_hip_off(person(1, (0.64 + 0.14 * min(1.0, t / 4.0), 0.5 + 0.38 * min(1.0, t / 4.0)), "lying"), 0.68)])
     assert "FALL" in sim.types() or "ON_FLOOR" in sim.types()
+
+
+# ------------------------------------------------------------------ ท่าล้มสั้น ๆ ต้องมีบันทึก (ไม่ส่งเสียง)
+
+ON_GROUND = (0.20, 0.85)
+
+
+@pytest.mark.parametrize("after", ["gone", "stands_up"])
+def test_short_fall_is_recorded_quietly(rules, after):
+    eng, sim = make(rules)
+    sim.run(2.0, lambda t: [person(9, ON_GROUND, "lying")])
+    assert "FALL" not in sim.types()
+    sim.run(8.0, lambda t: [] if after == "gone" else [person(9, ON_GROUND, "standing")])
+    falls = [e for e in sim.events if e.type == "FALL"]
+    assert len(falls) == 1
+    assert falls[0].suppress_alert and {"unsure", "brief"} <= set(falls[0].tags)
+
+
+def test_flicker_is_not_recorded(rules):
+    eng, sim = make(rules)
+    sim.run(0.5, lambda t: [person(9, ON_GROUND, "lying")])
+    sim.run(8.0, lambda t: [])
+    assert "FALL" not in sim.types()
+
+
+def test_brief_record_does_not_block_real_fall(rules):
+    eng, sim = make(rules)
+    sim.run(2.0, lambda t: [person(9, ON_GROUND, "lying")])
+    sim.run(6.0, lambda t: [])
+    sim.run(15.0, lambda t: [person(10, ON_GROUND, "lying")])
+    real = [e for e in sim.events if e.type == "FALL" and not e.suppress_alert]
+    assert len(real) == 1
+
+
+def test_fall_beside_bed_overlapping_box_is_recorded_quietly(rules):
+    """โผล่มานอนติดขอบเตียง (สะโพกนอกกรอบ แต่กรอบตัวยังซ้อนเตียงเกินครึ่ง) — ไม่แจ้งเสียง แต่ต้องมีบันทึก"""
+    eng, sim = make(rules)
+    occupy(sim)
+    sim.run(25.0, lambda t: [person(2, (0.47, 0.705), "lying")])
+    falls = [e for e in sim.events if e.type == "FALL"]
+    assert len(falls) == 1
+    assert falls[0].suppress_alert and "brief" in falls[0].tags
