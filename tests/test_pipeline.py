@@ -120,3 +120,30 @@ def test_preview_jpeg_is_reused_until_a_new_frame_arrives(monkeypatch):
     assert p.frame_seq() == 2
     p.preview_jpeg(real=True, plain=True, width=480)
     assert len(calls) == 3                                 # เฟรมใหม่ → วาดใหม่
+
+
+def test_skeleton_is_drawn_only_while_someone_is_watching():
+    """ไม่มีคนดู = ไม่วาดเส้นแกนทุกเฟรม (ประหยัด CPU ของ AI) · เปิดดูแล้ววาดเฉพาะโหมดที่ขอ."""
+    from yamratri.config import Zones
+
+    class E:
+        backend = "fake"
+
+        def infer(self, frame):
+            return []
+
+    p = CameraPipeline("cam01", "CH1", Zones("cam01"), load_rules(), E())
+    calls = []
+    real_skel = p.skeleton
+    p.skeleton = lambda *a, **k: calls.append(k.get("captions", True)) or real_skel(*a, **k)
+    frame = np.zeros((480, 640, 3), np.uint8)
+    for i in range(3):
+        p.step(FramePacket(frame, 1_800_000_000.0 + i * 0.4, i + 1))
+    assert calls == []                                      # ไม่มีคนดู → ไม่วาดเลย
+    assert p.preview_jpeg(bare=True)                        # ขอดูครั้งแรก (ไม่มีภาพสด) → วาดจากเฟรมล่าสุดให้เลย
+    calls.clear()
+    p.step(FramePacket(frame, 1_800_000_002.0, 4))
+    assert calls == [False]                                 # ตอนนี้วาดเฉพาะโหมด bare
+    assert p.preview_jpeg(bare=True) and p.preview_jpeg(bare=True)
+    assert p.preview_jpeg(real=True, plain=True)            # โหมดภาพจริงไม่ต้องวาดเส้นแกน
+    assert calls == [False]

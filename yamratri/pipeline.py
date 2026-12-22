@@ -71,8 +71,11 @@ class CameraPipeline:
         self._preview: Optional[np.ndarray] = None          # ภาพจริง + overlay (ดูได้เมื่อปลดล็อกเท่านั้น)
         self._preview_skel: Optional[np.ndarray] = None     # โหมดเส้นแกน (ค่าเริ่มต้นของ dashboard)
         self._preview_seq = 0                                # นับเฟรมที่เก็บไว้ดู · เฟรมเดิม = ใช้ JPEG เดิม ไม่วาด/บีบซ้ำ
-        self._jpeg_cache: Dict[tuple, bytes] = {}
-        self._jpeg_cache_seq = -1
+        self._preview_cond = threading.Condition(self._preview_lock)
+        self._jpeg_cache: Dict[tuple, Any] = {}              # key → (เลขเฟรมของภาพ, jpeg)
+        self._watch = {"skel": 0.0, "bare": 0.0}             # มีคนเปิดดูโหมดนี้ถึงเวลาไหน — ไม่มีคนดู = ไม่วาดภาพทุกเฟรม (ประหยัด CPU ให้ AI)
+        self._skel_seq = -1
+        self._bare_seq = -1
         self._preview_bare: Optional[np.ndarray] = None     # เส้นแกนที่ไม่มีตัวหนังสือ (หน้าภาพรวม/เรียลไทม์แสดงสถานะข้างภาพ)
         self._prev_step_t: Optional[float] = None
 
@@ -107,13 +110,19 @@ class CameraPipeline:
 
         if self.keep_preview:
             h, w = pkt.frame.shape[:2]
-            skel = self.skeleton(w, h, dets, pkt.ts)
-            bare = self.skeleton(w, h, dets, pkt.ts, captions=False)
-            with self._preview_lock:
+            now = time.time()
+            # วาดภาพเส้นแกนเฉพาะโหมดที่มีคนเปิดดูอยู่ (เว็บขอภาพทุกไม่กี่ร้อยมิลลิวินาที ค้างไว้ ~15 วินาทีหลังคนสุดท้ายปิด)
+            skel = self.skeleton(w, h, dets, pkt.ts) if now < self._watch["skel"] else None
+            bare = self.skeleton(w, h, dets, pkt.ts, captions=False) if now < self._watch["bare"] else None
+            with self._preview_cond:
+                seq = self._preview_seq + 1
                 self._preview = pkt.frame        # อ้างอิงเฟรมล่าสุด — วาด overlay เมื่อมีคนปลดล็อกขอดูเท่านั้น
-                self._preview_skel = skel
-                self._preview_bare = bare
-                self._preview_seq += 1
+                if skel is not None:
+                    self._preview_skel, self._skel_seq = skel, seq
+                if bare is not None:
+                    self._preview_bare, self._bare_seq = bare, seq
+                self._preview_seq = seq
+                self._preview_cond.notify_all()
         for e in events:
             snap = self.annotate(pkt.frame, dets, pkt.ts, highlight=e.track_id, header_extra=e.type)
             skel_snap = self.skeleton(pkt.frame.shape[1], pkt.frame.shape[0], dets, pkt.ts,
@@ -164,27 +173,35 @@ class CameraPipeline:
         ``bare`` = เส้นแกนที่ไม่มีตัวหนังสือในภาพ (มีผลเฉพาะโหมดเส้นแกน) ·
         ``width`` > 0 → ย่อภาพให้กว้างไม่เกินค่านี้ (หน้าเรียลไทม์ใช้ภาพเล็ก เปิดดูผ่านเน็ตช้าได้)."""
         key = (bool(real), bool(plain), bool(bare), int(width), int(quality))
-        with self._preview_lock:
-            skel, frame = (self._preview_bare if bare else self._preview_skel), self._preview
-            seq = self._preview_seq
-            if self._jpeg_cache_seq == seq and key in self._jpeg_cache:
-                return self._jpeg_cache[key]
-        if real:
-            if frame is None:
-                return None
-            # plain = ภาพจากกล้องล้วน ไม่มีโครงกระดูก/กรอบ (หน้า "ภาพจริง")
-            img = frame if plain else self.annotate(frame, self.last_dets, self.last_ts or 0.0)
-        else:
-            img = skel
+        kind = "bare" if bare else "skel"
+        with self._preview_cond:
+            if not real:
+                # โหมดเส้นแกน: บอกให้ pipeline เริ่มวาดโหมดนี้ · ถ้ายังไม่มีภาพสด (เพิ่งเปิดดู) รอเฟรมถัดไปไม่เกิน 1 วินาที
+                self._watch[kind] = time.time() + 15.0
+                have = lambda: (self._bare_seq if bare else self._skel_seq) >= self._preview_seq - 2  # noqa: E731
+                if not have() and self._preview is not None:
+                    self._preview_cond.wait_for(have, timeout=1.0)
+                img = self._preview_bare if bare else self._preview_skel
+                seq = self._bare_seq if bare else self._skel_seq
+            else:
+                img, seq = self._preview, self._preview_seq
+            hit = self._jpeg_cache.get(key)
+            if hit is not None and hit[0] == seq:
+                return hit[1]
         if img is None:
-            return None
+            if real or self._preview is None:
+                return None
+            # กล้องไม่ส่งเฟรมใหม่ภายใน 1 วินาที (ภาพค้าง/กล้องหลุด) → วาดจากเฟรมล่าสุดตรงนี้เลย ไม่ใส่แคช
+            h, w = self._preview.shape[:2]
+            img, seq = self.skeleton(w, h, self.last_dets, self.last_ts or 0.0, captions=not bare), -1
+        if real and not plain:
+            img = self.annotate(img, self.last_dets, self.last_ts or 0.0)
         jpg = encode_jpeg(fit_width(img, width), quality)
-        if jpg is not None:
+        if jpg is not None and seq >= 0:
             with self._preview_lock:
-                if self._jpeg_cache_seq != seq:      # เฟรมใหม่แล้ว → ทิ้งภาพเก่าทั้งหมด (เก็บเฉพาะเฟรมล่าสุด)
-                    self._jpeg_cache, self._jpeg_cache_seq = {}, seq
-                if seq == self._preview_seq:
-                    self._jpeg_cache[key] = jpg
+                if len(self._jpeg_cache) > 24:
+                    self._jpeg_cache.clear()
+                self._jpeg_cache[key] = (seq, jpg)
         return jpg
 
     def frame_seq(self) -> int:
