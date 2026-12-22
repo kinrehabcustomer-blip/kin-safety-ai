@@ -14,6 +14,7 @@ import numpy as np
 
 from .alerter import AlertDispatcher
 from .bed_motion import BedMotionMonitor
+from .bed_scene import BedScenes
 from .capture import FramePacket
 from .config import Section, Zones
 from .db import EventDB
@@ -54,6 +55,7 @@ class CameraPipeline:
         self.estimator = estimator
         self.engine = RulesEngine(camera_id, room_name, zones, rules)
         self.bed_motion = BedMotionMonitor(camera_id, room_name, zones, rules)
+        self.bed_scenes = BedScenes(camera_id, zones, rules)
         self.recorder = recorder
         self.db = db
         self.dispatcher = dispatcher
@@ -92,6 +94,10 @@ class CameraPipeline:
             events = events + self.bed_motion.process(pkt.ts, pkt.frame, dets, self.engine)
         except Exception:  # noqa: BLE001 — ส่วนเสริมพังต้องไม่ทำให้การแจ้งเตือนล้มหยุด
             log.exception("[%s] bed motion failed", self.camera_id)
+        try:
+            self.bed_scenes.update(pkt.ts, dets, self.engine, self.bed_motion.summary())
+        except Exception:  # noqa: BLE001 — ป้ายสถานการณ์เป็นส่วนเสริม ห้ามกระทบการเฝ้า
+            log.exception("[%s] bed scenes failed", self.camera_id)
         self.last_dets = dets
         self.last_ts = pkt.ts
         self.frames += 1
@@ -158,6 +164,7 @@ class CameraPipeline:
         """โหลดโซนเตียงใหม่ระหว่างรัน (สร้าง RulesEngine ใหม่ — สถานะ track เริ่มใหม่)."""
         self.engine = RulesEngine(self.camera_id, self.room_name, zones, self.rules)
         self.bed_motion = BedMotionMonitor(self.camera_id, self.room_name, zones, self.rules)
+        self.bed_scenes = BedScenes(self.camera_id, zones, self.rules)
         self.zones = zones
 
     def raw_jpeg(self, quality: int = 80) -> Optional[bytes]:
@@ -248,4 +255,5 @@ class CameraPipeline:
             "risks": self.engine.risk_summary() + self.bed_motion.risk_summary(),
             "bed_motion": {bid: {k: x for k, x in m.items() if k != "cells"}
                            for bid, m in self.bed_motion.summary().items()},
+            "scenes": self.bed_scenes.summary(),
         }

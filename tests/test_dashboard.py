@@ -395,3 +395,14 @@ def test_line_forms_refuse_cross_site(line_env):
     assert r.status_code == 403
     assert c.post("/line/restart", auth=AUTH, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
     assert envf.read_text() == before and not restarts
+
+
+def test_status_page_shows_bed_scene_label(tmp_path):
+    class S(Status):
+        def snapshot(self):
+            snap = super().snapshot()
+            snap["cameras"][0]["scenes"] = {"1": {"code": "sit_edge", "label": "นั่งที่ขอบเตียง"}}
+            return snap
+
+    client = TestClient(create_app(EventDB(tmp_path / "e.db"), tmp_path, S(), *AUTH))
+    assert "นั่งที่ขอบเตียง" in client.get("/", auth=AUTH).text

@@ -130,8 +130,9 @@
     if(off){ el.innerHTML='<p class="warnt">ไม่รู้สถานะเตียง ให้เดินไปดู</p>'; return true; }
     var none=[];                                    // เตียงที่ไม่เห็นคน รวมไว้บรรทัดเดียว ห้องหลายเตียงจะได้เห็นครบ
     beds.sort(function(a,b){ function w(k){return rs.some(function(x){return x.bed===k})?0:1} return w(a)-w(b)||(a<b?-1:1) });
-    el.innerHTML=(beds.map(function(k){ var m=bm[k]||{}, r=rs.filter(function(x){return x.bed===k})[0], here=c.beds[k]==='OCCUPIED', cls='', big, sub='';
+    el.innerHTML=(beds.map(function(k){ var m=bm[k]||{}, r=rs.filter(function(x){return x.bed===k})[0], sc=(c.scenes||{})[k], here=c.beds[k]==='OCCUPIED', cls='', big, sub='';
       if(r){ cls='warn'; big=KIND[r.kind]||esc(r.kind); sub=dur(r.seconds); }
+      else if(sc){ cls='on'; big=here?'มีคนนอน':(m.present?'อาจมีคนใต้ผ้าห่ม':'เตียงว่าง'); sub=esc(sc.label); }
       else if(here||m.present){ big=here?'มีคนนอน':'อาจมีคนใต้ผ้าห่ม';
         if(m.over) sub='มีสิ่งพ้นขอบ '+dur(m.over_seconds);
         else if(m.state==='moving'||m.state==='shift'){ cls='on'; sub=esc(m.label); }

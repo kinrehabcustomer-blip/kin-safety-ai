@@ -46,8 +46,9 @@
       {% set risk = risks|selectattr('bed', 'equalto', bid)|list %}
       <div class="bed"><span>เตียง {{ bid }} · <b>{{ 'มีคนนอน' if st == 'OCCUPIED' else ('อาจมีคนใต้ผ้าห่ม' if m.present else 'ว่าง') }}</b></span>
         {% if m.minutes %}<span class="spark" role="img" aria-label="การขยับ 30 นาทีล่าสุด รวม {{ m.minutes|sum }} วินาที" title="การขยับ 30 นาทีล่าสุด รวม {{ m.minutes|sum }} วินาที">{% for s in m.minutes %}<i{% if s %} class="m" style="height:{{ [12 + s * 3, 100]|min }}%"{% endif %}></i>{% endfor %}</span>{% endif %}
+        {% set sc = (c.scenes or {}).get(bid) %}{% if sc and not risk %}<span class="say on">{{ sc.label }}</span>{% endif %}
         {% for r in risk %}<span class="say warn">{{ RISK_TH.get(r.kind, r.kind) }} · {{ r.seconds }} วินาที</span>{% endfor %}
-        {% if m and not risk %}
+        {% if m and not risk and not sc %}
           {% if m.over %}<span class="say">มีบางอย่างพ้นขอบเตียง {{ m.over_seconds }} วินาที</span>
           {% elif m.state in ('moving', 'shift') %}<span class="say on">{{ m.label }}</span>
           {% elif m.state != 'still' %}<span class="say">{{ m.label }}</span>
