@@ -49,3 +49,13 @@ def test_filters_and_summary(tmp_path):
     assert s[("102", "BED_EXIT")]["true_positive"] == 1 and s[("102", "BED_EXIT")]["false_positive"] == 1
     assert s[("101", "FALL")]["unlabeled"] == 1
     assert db.distinct("room_name") == ["101", "102"]
+
+
+def test_daily_summary_counts_sent(tmp_path):
+    db = EventDB(tmp_path / "e.db")
+    evs = [Event(type="FALL", ts=1_800_000_000.0 + i, camera_id="c", room_name="1") for i in range(3)]
+    for e in evs:
+        db.insert_event(e)
+    for e in evs[:2]:
+        db.mark_sent(e.id)
+    assert db.daily_summary()[0]["sent"] == 2 and db.daily_summary()[0]["sent"] is not True

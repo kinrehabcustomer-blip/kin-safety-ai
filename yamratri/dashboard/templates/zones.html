@@ -1,39 +1,39 @@
 {% extends "base.html" %}
 {% block title %}วาดกรอบเตียง · ยามราตรี{% endblock %}
 {% block content %}
-<h2>{{ "วาดกรอบ · " ~ cam if cam else "กล้อง · ชื่อห้องและกรอบเตียง" }}</h2>
-<p>
-{% for c in cams %}<a href="/zones/{{ c }}" style="margin-right:10px;{{ 'font-weight:bold' if c==cam else '' }}">{{ c }}</a>{% endfor %}
-</p>
+<h1>{{ "วาดกรอบ · " ~ cam if cam else "ห้องและเตียง" }}</h1>
+<nav class="tabs" aria-label="เลือกกล้อง"><a href="/zones"{% if not cam %} aria-current="page"{% endif %}>ชื่อห้อง</a>
+{% for c in cams %}<a href="/zones/{{ c }}"{% if c == cam %} aria-current="page"{% endif %}>{{ c }}</a>{% endfor %}</nav>
 {% if not cam %}
 {% if rooms %}
-<form method="post" action="/rooms" style="margin-bottom:18px">
+<form class="card" method="post" action="/rooms" style="margin-bottom:18px;max-width:640px">
   <h3 style="margin-bottom:6px">ชื่อห้อง</h3>
-  <p style="margin-top:0">ใช้ในหน้าเว็บและข้อความแจ้งเตือน ให้เจ้าหน้าที่รู้ว่าต้องไปห้องไหน · เก็บในเครื่องนี้เท่านั้น · ไม่ต้องใส่ชื่อผู้ป่วย</p>
+  <p class="muted">ใช้ในหน้าเว็บและข้อความแจ้งเตือน ให้เจ้าหน้าที่รู้ว่าต้องไปห้องไหน · เก็บในเครื่องนี้เท่านั้น · ไม่ต้องใส่ชื่อผู้ป่วย</p>
   {% for id, name in rooms %}
   <div style="display:flex;gap:10px;align-items:center;margin-bottom:6px"><label for="room_{{ id }}" style="width:64px">{{ id }}</label>
     <input id="room_{{ id }}" name="room_{{ id }}" value="{{ name }}" maxlength="40" required style="flex:1;max-width:280px">
     <a href="/zones/{{ id }}">วาดกรอบ</a></div>
   {% endfor %}
-  <button type="submit">บันทึกชื่อห้อง</button>{% if saved %} <strong style="color:#2e7d32">บันทึกแล้ว ใช้งานทันที</strong>{% endif %}
+  <button class="btn-primary" type="submit" style="margin-top:8px">บันทึกชื่อห้อง</button>{% if saved %} <strong class="lbl-true_positive">บันทึกแล้ว ใช้งานทันที</strong>{% endif %}
 </form>
 {% endif %}
-<p>วาดกรอบ: เลือกกล้องด้านบน — ต้องปลดล็อกโหมดภาพจริงก่อน (ภาพจริงแสดงเฉพาะในเบราว์เซอร์ของคุณ ไม่ถูกส่งไปที่อื่น)</p>
+<p class="muted">วาดกรอบเตียง: เลือกกล้องด้านบน — ต้องปลดล็อกโหมดภาพจริงก่อน (ภาพจริงแสดงเฉพาะในเบราว์เซอร์ของคุณ ไม่ถูกส่งไปที่อื่น)</p>
 {% elif not real_on %}
-<p>🔒 หน้านี้ต้องดูภาพจริงเพื่อวาดกรอบ — กรอกรหัสที่แถบด้านบนเพื่อปลดล็อก (หมดอายุใน 5 นาที) แล้วโหลดหน้านี้ใหม่</p>
+<div class="warnbox">หน้านี้ต้องดูภาพจริงเพื่อวาดกรอบ กดปุ่ม "โหมดเส้นแกน" มุมขวาบนแล้วกรอกรหัส (หมดอายุใน 5 นาที)</div>
 {% else %}
-<p>กำลังวาด:
+<div class="kinds" role="radiogroup" aria-label="กำลังวาด">
  {% for k, label, col in (('bed','เตียง','#ffc107'),('rest','โซฟา/เก้าอี้','#ce93d8'),('door','ประตู','#66bb6a'),('ignore','ไม่ต้องเฝ้า','#9e9e9e')) %}
- <label style="margin-right:12px;white-space:nowrap"><input type="radio" name="kind" value="{{ k }}"{{ ' checked' if k=='bed' else '' }}>
-  <span style="display:inline-block;width:12px;height:12px;background:{{ col }};border:1px solid #555"></span> {{ label }}</label>{% endfor %}</p>
-<p id="hint" style="margin-top:0"></p>
-<p>คลิกบนภาพเพื่อเพิ่มมุม แล้ว<b>ดับเบิลคลิก</b>เพื่อปิดกรอบ ·
+ <label><input type="radio" name="kind" value="{{ k }}"{{ ' checked' if k=='bed' else '' }}>
+  <i style="background:{{ col }}"></i>{{ label }}</label>{% endfor %}</div>
+<p id="hint" class="muted"></p>
+<p>คลิกบนภาพเพื่อเพิ่มมุม แล้ว<b>ดับเบิลคลิก</b>เพื่อปิดกรอบ</p>
+<div class="row" style="margin-bottom:14px">
  <button id="undo">ย้อนจุด</button> <button id="delpoly">ลบกรอบล่าสุด</button> <button id="clear">ล้างทั้งหมด</button>
- <button id="adopt">➕ ใช้กรอบเตียงที่เสนอจากข้อมูล (เส้นประฟ้า)</button>
- <button id="save" style="background:#2e7d32;color:#fff">💾 บันทึก ({{ cam }})</button> <span id="msg"></span></p>
-<div style="position:relative;display:inline-block;max-width:100%">
-  <img id="bg" src="/zones/{{ cam }}/frame.jpg?t=0" style="max-width:100%;display:block">
-  <canvas id="cv" style="position:absolute;left:0;top:0;width:100%;height:100%;cursor:crosshair"></canvas>
+ <button id="adopt">ใช้กรอบเตียงที่เสนอจากข้อมูล (เส้นประฟ้า)</button>
+ <button id="save" class="btn-primary">บันทึก {{ cam }}</button> <span id="msg" role="status"></span></div>
+<div class="draw">
+  <img id="bg" src="/zones/{{ cam }}/frame.jpg?t=0">
+  <canvas id="cv"></canvas>
 </div>
 <script>
 (function(){
@@ -72,8 +72,8 @@
       body:JSON.stringify({beds:S.bed.map(function(b,i){return {bed_id:String(i+1),polygon:b}}),rest:S.rest,door:S.door,ignore:S.ignore})})
     .then(function(r){return r.json().then(function(j){return [r.ok,j]})})
     .then(function(x){ if(x[0] && x[1].rest===undefined){ msg.textContent='บันทึกเฉพาะเตียง · โซฟาและประตูยังไม่ถูกบันทึก ต้องรีสตาร์ตระบบบน Jetson ก่อน'; return }
-      msg.textContent = x[0] ? ('✅ บันทึกแล้ว เตียง '+x[1].beds+' · โซฟา/เก้าอี้ '+x[1].rest+' · ประตู '+x[1].door+(x[1].ignore!==undefined?' · ไม่ต้องเฝ้า '+x[1].ignore:'')+(x[1].applied_live?' · ใช้งานทันที':' · รีสตาร์ตระบบเพื่อใช้')) : ('❌ '+(x[1].detail||'ผิดพลาด')) })
-    .catch(function(){msg.textContent='❌ เชื่อมต่อไม่ได้'}) };
+      msg.textContent = x[0] ? ('บันทึกแล้ว เตียง '+x[1].beds+' · โซฟา/เก้าอี้ '+x[1].rest+' · ประตู '+x[1].door+(x[1].ignore!==undefined?' · ไม่ต้องเฝ้า '+x[1].ignore:'')+(x[1].applied_live?' · ใช้งานทันที':' · รีสตาร์ตระบบเพื่อใช้')) : ((x[1].detail||'ผิดพลาด')) })
+    .catch(function(){msg.textContent='เชื่อมต่อไม่ได้'}) };
   fetch('/zones/{{ cam }}/suggest',{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(j){sugg=j.polygons||[];draw()});
   document.getElementById('adopt').onclick=function(){ if(!sugg.length){msg.textContent='ไม่มีกรอบที่เสนอสำหรับกล้องนี้ (ไม่มีคนนอนในข้อมูล)';return}
     sugg.forEach(function(b){S.bed.push(b)}); sugg=[]; draw(); msg.textContent='เพิ่มแล้ว — ลบกรอบเก่าที่ไม่ใช้ด้วยปุ่ม "ลบกรอบล่าสุด"/ล้างทั้งหมด แล้วกดบันทึก' };

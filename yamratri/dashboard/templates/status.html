@@ -1,70 +1,109 @@
 {% extends "base.html" %}
-{% block title %}สถานะ · ยามราตรี{% endblock %}
-{% block head %}<meta http-equiv="refresh" content="5">{% endblock %}
+{% from "_icons.html" import icon %}
+{% block title %}ภาพรวม · ยามราตรี{% endblock %}
+{% block head %}<noscript><meta http-equiv="refresh" content="5"></noscript>{% endblock %}
 {% block content %}
+<div id="lost" class="warnbox" hidden><strong>ติดต่อเครื่องเฝ้าระวังไม่ได้</strong> ข้อมูลในหน้านี้อาจเก่า ให้เดินตรวจตามปกติและแจ้งฝ่าย IT</div>
+<div data-part="alarm">
 {% if active %}
-<div id="alarm" style="background:#c62828;color:#fff;padding:14px 16px;border-radius:8px;margin-bottom:14px;font-size:1.15em">
-  <strong>🚨 มีเหตุการณ์ฉุกเฉินที่ยังไม่มีคนยืนยัน ({{ active|length }})</strong>
+<div class="alarm" role="alert" data-count="{{ active|length }}">
+  <strong>{{ icon('alert') }}มีเหตุการณ์ฉุกเฉินที่ยังไม่มีคนยืนยัน ({{ active|length }})</strong>
   {% for e in active %}
-  <div style="margin-top:8px">
-    <a style="color:#fff;text-decoration:underline" href="/events/{{ e.id }}">
-      {{ e.ts|ts }} · {{ TYPE_TH.get(e.type, e.type) }} · ห้อง {{ e.room_name }}{% if e.bed_id %} · เตียง {{ e.bed_id }}{% endif %}</a>
-    {% for t in e.tags if t in ('from_bed', 'from_door', 'others_present') %}<span class="tag">{{ TAG_TH.get(t, t) }}</span>{% endfor %}
-  </div>
+  <a href="/events/{{ e.id }}"><b>{{ e.ts|ts('%H:%M') }}</b> {{ TYPE_TH.get(e.type, e.type) }} · ห้อง {{ e.room_name }}{% if e.bed_id %} · เตียง {{ e.bed_id }}{% endif %}
+    {% for t in e.tags if t in ('from_bed', 'from_door', 'others_present') %}<span class="tag">{{ TAG_TH.get(t, t) }}</span>{% endfor %}</a>
   {% endfor %}
-  <div style="margin-top:8px;font-size:.85em">กดเข้าไปดูคลิป แล้วกด "แจ้งถูก/แจ้งผิด" แถบนี้จะหายไป</div>
+  <small>ไปดูผู้ป่วยก่อน แล้วกดเข้าไปเลือก "แจ้งถูก" หรือ "แจ้งผิด" แถบนี้จะหายไป</small>
 </div>
-<script>
-  // เสียงเตือน (เบราว์เซอร์จะยอมให้มีเสียงหลังจากผู้ใช้คลิกหน้านี้อย่างน้อย 1 ครั้ง)
-  (function () {
-    try {
-      var ctx = new (window.AudioContext || window.webkitAudioContext)();
-      [0, 0.35, 0.7].forEach(function (t) {
-        var o = ctx.createOscillator(), g = ctx.createGain();
-        o.frequency.value = 880; o.connect(g); g.connect(ctx.destination);
-        g.gain.value = 0.25; o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.22);
-      });
-    } catch (e) {}
-  })();
-</script>
 {% endif %}
-<h1>สถานะกล้อง</h1>
+</div>
+
+<h1 style="margin-bottom:14px">ภาพรวมคืนนี้</h1>
+<div data-part="kpi">
 {% if snap.note %}<div class="warnbox">{{ snap.note }}</div>{% endif %}
 {% if snap.stale %}<div class="warnbox">ข้อมูลสถานะไม่อัปเดตเกิน 30 วินาที — โปรแกรมหลักอาจหยุดทำงาน</div>{% endif %}
-<p class="muted">อัปเดต {{ snap.updated|ts }} · หน้านี้รีเฟรชเองทุก 5 วินาที</p>
+<div class="kpis">
+  <div{% if kpi.attention %} class="hot"{% endif %}><b>{{ kpi.attention }}</b><span>เตียงที่ควรไปดูตอนนี้</span></div>
+  <div><b>{{ kpi.occupied }} <small>/ {{ kpi.beds }}</small></b><span>เตียงที่มีคนนอน</span></div>
+  <div><b>{{ kpi.events }}</b><span>เหตุการณ์ใน 12 ชั่วโมง</span></div>
+  <div{% if kpi.online < kpi.cameras %} class="bad"{% endif %}><b>{{ kpi.online }} <small>/ {{ kpi.cameras }}</small></b><span>กล้องที่ทำงานอยู่</span></div>
+</div>
+</div>
 
-<div class="grid">
+<div class="rooms">
 {% for c in snap.cameras %}
-  <div class="card">
-    <div style="display:flex;justify-content:space-between;align-items:center">
-      <strong><span class="dot {{ 'on' if c.online else 'off' }}"></span>ห้อง {{ c.room_name }}</strong>
-      <span class="muted">{{ c.camera_id }}</span>
-    </div>
-    {% if c.online %}
-      <img class="full" style="margin-top:8px" src="/preview/{{ c.camera_id }}.jpg?t={{ now|int }}{{ '&real=1' if real_on else '' }}" alt="" onerror="this.style.display='none'">
-    {% endif %}
-    <table style="margin-top:8px">
-      <tr><th>สถานะ</th><td>{{ 'ออนไลน์' if c.online else 'ออฟไลน์' }}{% if c.note %} · {{ c.note }}{% endif %}
-        {% if not c.online and c.offline_seconds %} ({{ (c.offline_seconds/60)|round(1) }} นาที){% endif %}</td></tr>
-      <tr><th>fps ประมวลผล</th><td class="num">{{ c.fps if c.fps is not none else '-' }}</td></tr>
-      {% if c.infer_ms is defined %}<tr><th>inference</th><td class="num">{{ c.infer_ms }} ms · {{ c.backend }}</td></tr>{% endif %}
-      {% if c.backend_decode %}<tr><th>decode</th><td>{{ c.backend_decode }}</td></tr>{% endif %}
-      <tr><th>เตียง</th><td>
-        {% for bid, st in (c.beds or {}).items() %}
-          เตียง {{ bid }}: <strong>{{ 'มีคนนอน' if st == 'OCCUPIED' else 'ว่าง' }}</strong><br>
-        {% else %}<span class="muted">ยังไม่ได้วาด zone เตียง</span>{% endfor %}
-      </td></tr>
-      {% if c.people is defined %}<tr><th>คนในภาพ</th><td class="num">{{ c.people }}</td></tr>{% endif %}
-    </table>
-  </div>
+  {% set risks = c.risks or [] %}
+  <article class="room{{ ' hot' if risks }}{{ ' crit' if active|selectattr('camera_id', 'equalto', c.camera_id)|list }}{{ ' down' if not c.online }}" id="r_{{ c.camera_id }}">
+    <div class="pic">{{ 'กำลังโหลดภาพ' if c.online else 'ไม่มีภาพ' }}
+      {% if c.online %}<img data-src="/preview/{{ c.camera_id }}.jpg?w=480{{ '&real=1' if real_on else '' }}" src="/preview/{{ c.camera_id }}.jpg?w=480{{ '&real=1' if real_on else '' }}&t={{ now|int }}" alt="{{ 'ภาพจริง' if real_on else 'ภาพเส้นแกน' }} ห้อง {{ c.room_name }}" onerror="this.style.visibility='hidden'">{% endif %}</div>
+    <div data-part="room_{{ c.camera_id }}" style="display:contents">
+    <div class="hd"><h3>ห้อง {{ c.room_name }}</h3>
+      <span class="st{{ ' off' if not c.online }}">{{ 'ออนไลน์' if c.online else 'ออฟไลน์' }}{% if not c.online and c.offline_seconds %} {{ (c.offline_seconds/60)|round|int }} นาที{% endif %}</span>
+      <span class="muted">{{ c.camera_id }}</span></div>
+    <div class="beds">
+      {% if c.note %}<div class="muted">{{ c.note }}</div>{% endif %}
+      {% for bid, st in (c.beds or {}).items() %}
+      {% set m = (c.bed_motion or {}).get(bid) or {} %}
+      {% set risk = risks|selectattr('bed', 'equalto', bid)|list %}
+      <div class="bed"><span>เตียง {{ bid }} · <b>{{ 'มีคนนอน' if st == 'OCCUPIED' else ('อาจมีคนใต้ผ้าห่ม' if m.present else 'ว่าง') }}</b></span>
+        {% if m.minutes %}<span class="spark" role="img" aria-label="การขยับ 30 นาทีล่าสุด รวม {{ m.minutes|sum }} วินาที" title="การขยับ 30 นาทีล่าสุด รวม {{ m.minutes|sum }} วินาที">{% for s in m.minutes %}<i{% if s %} class="m" style="height:{{ [12 + s * 3, 100]|min }}%"{% endif %}></i>{% endfor %}</span>{% endif %}
+        {% for r in risk %}<span class="say warn">{{ RISK_TH.get(r.kind, r.kind) }} · {{ r.seconds }} วินาที</span>{% endfor %}
+        {% if m and not risk %}
+          {% if m.over %}<span class="say">มีบางอย่างพ้นขอบเตียง {{ m.over_seconds }} วินาที</span>
+          {% elif m.state in ('moving', 'shift') %}<span class="say on">{{ m.label }}</span>
+          {% elif m.state != 'still' %}<span class="say">{{ m.label }}</span>
+          {% elif m.present %}<span class="say">ไม่เห็นการขยับ {{ (m.still_seconds // 60) ~ ' นาที' if m.still_seconds >= 60 else m.still_seconds ~ ' วินาที' }}{% if not m.seen %} · มองไม่เห็นตัว{% endif %}</span>{% endif %}
+        {% endif %}
+      </div>
+      {% else %}<div class="muted">ยังไม่ได้วาดกรอบเตียง · <a href="/zones/{{ c.camera_id }}">วาดกรอบ</a></div>{% endfor %}
+    </div></div>
+    <details><summary>ข้อมูลเครื่อง</summary><dl data-part="tech_{{ c.camera_id }}">
+      <dt>ภาพต่อวินาที</dt><dd class="num">{{ c.fps if c.fps is not none else '-' }}</dd>
+      {% if c.infer_ms is defined %}<dt>เวลาวิเคราะห์</dt><dd class="num">{{ c.infer_ms }} ms</dd><dt>ตัวประมวลผล</dt><dd>{{ c.backend }}</dd>{% endif %}
+      {% if c.backend_decode %}<dt>ถอดรหัสวิดีโอ</dt><dd>{{ c.backend_decode }}</dd>{% endif %}
+      {% if c.people is defined %}<dt>คนในภาพ</dt><dd class="num">{{ c.people }}</dd>{% endif %}
+    </dl></details>
+  </article>
 {% else %}
   <div class="card">ยังไม่มีกล้องทำงาน — ตรวจ config/cameras.yaml และ .env</div>
 {% endfor %}
 </div>
+<p class="muted" style="margin-top:14px">แท่งเล็กข้างเตียงคือการขยับในแต่ละนาที ย้อนหลัง 30 นาที · "ไม่เห็นการขยับ" ไม่ได้แปลว่าผู้ป่วยปลอดภัย กล้องมองทะลุผ้าห่มไม่ได้</p>
 
-<h2>🚨 เหตุการณ์ล้มล่าสุด (CRITICAL)</h2>
-<p class="muted">แสดงเฉพาะ "ล้ม" และ "นอนอยู่บนพื้น" 10 รายการล่าสุด · สถานะเตียงดูได้ในการ์ดกล้องด้านบน</p>
-{% include "_event_rows.html" with context %}
-<p><a class="btn" href="/events?type=FALL">ดูบันทึกการล้มทั้งหมด</a>
-   <a class="btn" href="/events">ดูทุกเหตุการณ์ (รวมระบบ/ลุกจากเตียง)</a></p>
+<h2>12 ชั่วโมงล่าสุด</h2>
+<div class="tl" data-part="tl"><div>
+  {% for ln in timeline.lanes %}<span class="nm">{{ ln.name }}</span><div class="ln">
+    {% for e in ln.events %}<a href="/events/{{ e.id }}" style="left:{{ e.pos }}%;--c:var(--{{ ln.color }})" title="{{ e.text }}" aria-label="{{ e.text }}"></a>{% endfor %}</div>{% endfor %}
+  <div class="ax">{% for t in timeline.ticks %}<span style="left:{{ t.pos }}%">{{ t.text }}</span>{% endfor %}</div>
+</div></div>
+
+<h2>เหตุการณ์ล้มล่าสุด</h2>
+<div data-part="recent">{% include "_event_rows.html" with context %}</div>
+<p class="row" style="margin-top:16px"><a class="btn" href="/events?type=FALL">ดูบันทึกการล้มทั้งหมด</a><a class="btn" href="/events">ดูทุกเหตุการณ์</a></p>
+<script>
+// อัปเดตเฉพาะส่วนที่เปลี่ยน ไม่โหลดทั้งหน้า (รหัสที่กำลังพิมพ์และกล่องที่เปิดไว้จึงไม่หาย)
+(function(){
+  var ac=null, miss=0, busy=false;
+  try{ ac=new (window.AudioContext||window.webkitAudioContext)(); }catch(e){}
+  document.addEventListener('click',function(){ if(ac) ac.resume(); });     // เบราว์เซอร์ยอมให้มีเสียงหลังคลิกในหน้านี้ก่อน 1 ครั้ง
+  function beep(){ if(!ac||ac.state!=='running'||!document.querySelector('[data-count]')) return;
+    [0,0.35,0.7].forEach(function(t){ var o=ac.createOscillator(),g=ac.createGain(); o.frequency.value=880; o.connect(g); g.connect(ac.destination);
+      g.gain.value=0.25; o.start(ac.currentTime+t); o.stop(ac.currentTime+t+0.22); }); }
+  function pics(){ [].forEach.call(document.querySelectorAll('.pic img'),function(im){
+    if(im.dataset.busy) return; im.dataset.busy=1;
+    var n=new Image(), u=im.dataset.src+'&t='+Date.now();
+    n.onload=function(){ im.src=u; im.style.visibility=''; delete im.dataset.busy; };
+    n.onerror=function(){ im.style.visibility='hidden'; delete im.dataset.busy; }; n.src=u; }); }
+  function refresh(){ if(busy) return; busy=true;
+    var c=new AbortController(), k=setTimeout(function(){c.abort()},10000);
+    fetch(location.pathname,{credentials:'same-origin',cache:'no-store',signal:c.signal}).then(function(r){ if(!r.ok) throw r.status; return r.text(); }).then(function(t){
+      var d=new DOMParser().parseFromString(t,'text/html');
+      if(d.querySelectorAll('.room').length!==document.querySelectorAll('.room').length || !!d.querySelector('.realbar')!==!!document.querySelector('.realbar')){ location.replace(location.pathname); return; }
+      [].forEach.call(document.querySelectorAll('[data-part]'),function(el){ var n=d.querySelector('[data-part="'+el.dataset.part+'"]');
+        if(n && n.innerHTML!==el.innerHTML) el.innerHTML=n.innerHTML; });
+      [].forEach.call(d.querySelectorAll('.room'),function(n){ var el=document.getElementById(n.id); if(el) el.className=n.className; });
+      miss=0; document.getElementById('lost').hidden=true; beep();
+    }).catch(function(){ if(++miss>=3) document.getElementById('lost').hidden=false; }).then(function(){ clearTimeout(k); busy=false; }); }
+  setInterval(refresh,5000); setInterval(pics,2000); beep();
+})();
+</script>
 {% endblock %}

@@ -29,6 +29,8 @@ COLORS = {
     "outside": (170, 170, 170),  # เทา          คนนอกโซนเตียง (ผู้ดูแล ฯลฯ)
 }
 BED_COLOR = (0, 190, 240)
+MOVE_COLOR = (200, 170, 90)      # ช่องที่ผ้าบนเตียงกำลังขยับ
+OVER_COLOR = (0, 140, 255)       # ช่องที่มีสิ่งพ้นขอบเตียง
 LEVEL_TH = {"normal": "ปกติ", "watch": "เฝ้าระวัง", "warn": "เตือน", "urgent": "เตือนด่วน", "outside": ""}
 LEVEL_RANK = {"outside": 0, "normal": 1, "watch": 2, "warn": 3, "urgent": 4}
 
@@ -41,6 +43,8 @@ _FONT_CANDIDATES = [
     "/usr/share/fonts/truetype/tlwg/Garuda.ttf",
     "/usr/share/fonts/truetype/tlwg/Waree.ttf",
     "/usr/share/fonts/truetype/tlwg/Umpush.ttf",
+    "C:/Windows/Fonts/LeelawUI.ttf",      # เครื่องพัฒนาที่เป็น Windows
+    "C:/Windows/Fonts/tahoma.ttf",
 ]
 
 
@@ -108,6 +112,14 @@ def _head_circle(d: Detection, kp_conf: float) -> Optional[Tuple[Tuple[int, int]
     return (int(smx), int(smy - r * 1.6)), r
 
 
+def _draw_cells(img: np.ndarray, cells: Sequence[Tuple[float, float, float, float, str]], w: int, h: int) -> None:
+    """ช่องหยาบบอกว่าตรงไหนขยับ (มาจาก bed_motion เป็นพิกัด ไม่ใช่ภาพ)."""
+    for x, y, cw, ch, kind in cells:
+        color = OVER_COLOR if kind == "over" else MOVE_COLOR
+        c = (int((x + cw / 2) * w), int((y + ch / 2) * h))
+        cv2.circle(img, c, max(2, int(min(cw * w, ch * h) * 0.3)), color, -1, cv2.LINE_AA)
+
+
 def render_skeleton(
     w: int,
     h: int,
@@ -120,6 +132,7 @@ def render_skeleton(
     kp_conf: float = 0.3,
     highlight: Optional[int] = None,
     event_label: str = "",
+    bed_motion: Optional[Dict[str, Dict]] = None,
 ) -> np.ndarray:
     """ภาพพื้นดำ + กรอบเตียง + เส้นแกน. ไม่รับภาพจริงเป็น input — ภาพจริงรั่วเข้ามาไม่ได้."""
     img = np.zeros((h, w, 3), np.uint8)
@@ -128,8 +141,12 @@ def render_skeleton(
     if zones is not None:
         for b in zones.beds:
             pts = _poly_px(b.polygon, w, h)
+            m = (bed_motion or {}).get(b.bed_id) or {}
+            _draw_cells(img, m.get("cells") or [], w, h)
             cv2.polylines(img, [pts], True, BED_COLOR, 2, cv2.LINE_AA)
             texts.append(((int(pts[0][0]) + 5, int(pts[0][1]) + 2), "เตียง %s" % b.bed_id, 16, BED_COLOR))
+            if m.get("state") in ("moving", "shift", "blocked"):
+                texts.append(((int(pts[0][0]) + 5, int(pts[0][1]) + 22), m.get("label", ""), 16, MOVE_COLOR))
 
     top = "outside"
     n_people = 0

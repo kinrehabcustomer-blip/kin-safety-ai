@@ -157,6 +157,7 @@ threshold ทุกตัวอยู่ในไฟล์นี้ เมื่
 | Dashboard แยกโปรเซส | `python -m yamratri.dashboard` (ปกติ main เปิด dashboard ให้เองอยู่แล้ว) |
 | ติดตั้ง service | `sudo bash deploy/install.sh` → `systemctl status yamratri` · `journalctl -u yamratri -f` |
 | Unit test | `python -m pytest tests -q` |
+| ดูหน้า dashboard ด้วยข้อมูลจำลอง (ไม่ต้องมีกล้อง) | `python tools/demo_dashboard.py` → http://127.0.0.1:8099 (user `demo` รหัส `demo`) · เพิ่ม `--fall` เพื่อดูตอนมีเหตุล้ม |
 
 Dashboard: `http://<IP Jetson>:8080` มีหน้าสถานะกล้อง (ภาพสดพร้อม skeleton), หน้ารายการเหตุการณ์ (ภาพ + คลิป + ปุ่ม **แจ้งถูก/แจ้งผิด**) และหน้าสรุปพร้อมดาวน์โหลด CSV
 
@@ -187,6 +188,8 @@ Dashboard: `http://<IP Jetson>:8080` มีหน้าสถานะกล้�
 - **ตรวจซ้ำก่อนส่งเสียง** (`fall.sure_conf`): เห็นไหล่+สะโพกและโมเดลมั่นใจ → แจ้งทันที · หลักฐานอ่อน → ขึ้น "กำลังตรวจซ้ำ" ถ้ายังอยู่ในท่านั้นครบ `on_floor_seconds` หรือตัวหายจากภาพจึงแจ้ง ถ้าลุกเองก่อนจะบันทึกแบบไม่ส่งเสียง (tag `unsure`)
 - **ตรวจกฎกับข้อมูลที่บันทึกไว้**: `nice -n 19 .venv/bin/python tools/replay_poses.py` เทียบกับที่กดแจ้งถูก/แจ้งผิด (อ่านอย่างเดียว)
 - **ชนิดที่ส่ง LINE** เลือกที่ `alert.line_types` · `FALL` และ `ON_FLOOR` ส่งเสมอ · ชนิดอื่นยังบันทึกใน dashboard
+- **การขยับใต้ผ้าห่ม** (`bed_motion`, ไฟล์ `yamratri/bed_motion.py`): YOLO หาคน ส่วน OpenCV ดูผิวผ้าในกรอบเตียง ขยับรวมครบ `body_seconds` (5) ใน `window_seconds` (20) = ร่างกายขยับ สั้นกว่านั้น = ผ้าเลื่อนหรือขยับสั้น ๆ · ถ้ามีคนนอนอยู่ การขยับแบบนี้ช่วยยืนยันว่ายังอยู่บนเตียงด้วย
+- **มีสิ่งพ้นขอบเตียง** (`COVERED_EDGE`): มีสิ่งที่ต่อจากขอบเตียงออกมาค้างครบ `over_seconds` (20) ช่วง 20:00–06:00 · tag `over_moving` = ยังขยับ อาจเป็นขา · `over_still` = นิ่ง อาจเป็นชายผ้าห่ม · **บันทึกและขึ้น dashboard เท่านั้น ไม่มีเสียงและไม่เข้า LINE** จนกว่าจะทดสอบกับห้องจริง
 - **ชื่อห้อง** แก้ที่เมนู "ชื่อห้อง/วาดกรอบ" เก็บใน `data/room_names.json` ไม่ขึ้น git
 
 ---
@@ -221,7 +224,8 @@ Dashboard: `http://<IP Jetson>:8080` มีหน้าสถานะกล้�
 | M4 Dashboard + label + หลายกล้อง + systemd + watchdog | ✅ โค้ดครบ · ทดสอบ smoke live loop + dashboard บนเครื่องพัฒนา | `test_dashboard`, `test_health` |
 | M5 Shadow 14 คืน | ⏳ คนเป็นผู้ทำ | ดู [docs/shadow_mode_guide.md](docs/shadow_mode_guide.md) |
 
-ผลรวม: **75 passed, 1 skipped** (ข้าม `test_replay_videos` เพราะยังไม่มีคลิปจริงใน `tests/videos/`)
+ผลล่าสุด (22 ธ.ค. 2569 บน Windows): **199 passed, 1 failed, 1 skipped** · ข้อที่ไม่ผ่านคือ `test_update_env_touches_only_named_keys` ซึ่งตรวจสิทธิ์ไฟล์แบบ Linux (chmod 600) จึงผ่านบน Windows ไม่ได้
+ผลรอบ 14 ธ.ค.: **75 passed, 1 skipped** (ข้าม `test_replay_videos` เพราะยังไม่มีคลิปจริงใน `tests/videos/`)
 **ยังไม่ได้ทดสอบบน Jetson จริง**: งานพัฒนาทำบนเครื่อง Windows ที่ไม่มี GPU NVIDIA ดังนั้น GStreamer HW decode, การ export TensorRT, systemd และ tegrastats ยังไม่ได้รันจริง
 
 ### 6.2 fps และจำนวนกล้อง
@@ -253,4 +257,5 @@ Dashboard: `http://<IP Jetson>:8080` มีหน้าสถานะกล้�
 - โค้ดเขียนให้รองรับ Python 3.8 ขึ้นไป (JetPack 5) แต่ test รันบน Python 3.14 เท่านั้น ยังไม่ได้รันบน 3.8 หรือ 3.10 จริง
 - Rules engine เป็น rule-based ที่ทดสอบด้วย keypoint สังเคราะห์ ค่า threshold จึงต้องปรับด้วยคลิปจริงและผล shadow mode (เช่น มุมกล้องสูงหรือต่ำมากจะทำให้มุมลำตัวและ aspect ratio เพี้ยน)
 - 1 กล้องใช้ 1 instance ของโมเดล (เพราะ ByteTrack เก็บ state ในตัวโมเดล) จึงกิน RAM เพิ่มตามจำนวนกล้อง ให้วัดด้วย benchmark
+- **ผ้าห่ม**: กล้องมองทะลุผ้าไม่ได้ `bed_motion` ทดสอบกับภาพจำลองเท่านั้น ค่าใน `rules.yaml` ยังไม่ได้ปรับกับห้องจริง และยังไม่ได้วัดความเร็วบน Jetson · ยังแยกไม่ได้: ขาที่นิ่งสนิทใต้ผ้ากับชายผ้าห่ม, ผ้าที่พัดลมเป่ากับคนขยับ · "ไม่เห็นการขยับ" ไม่ได้แปลว่าปลอดภัย และระบบไม่ได้วัดการหายใจ
 - กรณีกล้องมองไม่เห็นประตู พยาบาลที่ "โผล่" ข้างเตียงขณะผู้ป่วยห่มผ้ามิด (มองไม่เห็นผู้ป่วย) แล้วเดินออก อาจถูกนับเป็นการลุกจากเตียงได้ จึงควรวาด zone `door` ทุกครั้งที่กล้องเห็นประตู

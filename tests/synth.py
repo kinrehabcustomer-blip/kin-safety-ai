@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from typing import List, Optional, Tuple
 
+import cv2
+import numpy as np
+
 from yamratri.types import Detection
 
 W, H = 640, 480
@@ -101,3 +104,31 @@ class Sim:
             if e.type == etype:
                 return e
         return None
+
+
+# ---------------------------------------------------------------- ภาพจำลองของเตียงที่มีผ้าห่ม (ไม่ใช่ภาพห้องจริง)
+
+BED = (0.3, 0.3, 0.65, 0.8)                                  # x1 y1 x2 y2 แบบ 0–1
+
+_tex = np.random.default_rng(1).normal(0, 1, (H, W)).astype(np.float32)
+_tex = cv2.GaussianBlur(_tex, (0, 0), 6)
+_tex = _tex / _tex.std() * 14                                # ลายและรอยยับของผ้า
+_noise = np.random.default_rng(2).normal(0, 2.5, (12, H, W)).astype(np.float32)   # noise ของกล้อง (สุ่มหยิบ + เลื่อน)
+
+
+def bed_scene(rng, body=None, leg=None, cloth=0, light=0, chair=False):
+    """ภาพ 1 เฟรม · body/leg = (x, y) ตำแหน่งนูนใต้ผ้า/ขาที่พาดออกมา (pixel) · cloth = ผ้าเลื่อนกี่ pixel."""
+    img = np.full((H, W), 60, np.float32)
+    img[: H // 5] = 95
+    x1, y1, x2, y2 = int(BED[0] * W), int(BED[1] * H), int(BED[2] * W), int(BED[3] * H)
+    img[y1:y2, x1:x2] = 150 + np.roll(_tex, cloth, axis=0)[y1:y2, x1:x2]
+    if body is not None:                                     # เนินใต้ผ้า: ด้านหนึ่งสว่าง อีกด้านเป็นเงา
+        yy, xx = np.mgrid[y1:y2, x1:x2].astype(np.float32)
+        g = np.exp(-(((xx - body[0]) / 28) ** 2 + ((yy - body[1]) / 45) ** 2))
+        img[y1:y2, x1:x2] += 90 * g * (xx - body[0]) / 28
+    if leg is not None:                                      # ผ้าคลุมขาพาดออกมาทางขวาของเตียง
+        cv2.rectangle(img, (x2 - 10, int(leg[1])), (int(leg[0]), int(leg[1]) + 45), 140, -1)
+    if chair:
+        cv2.rectangle(img, (20, 300), (110, 420), 20, -1)
+    img += light + np.roll(_noise[rng.integers(len(_noise))], int(rng.integers(H)), axis=0)
+    return cv2.cvtColor(np.clip(img, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)

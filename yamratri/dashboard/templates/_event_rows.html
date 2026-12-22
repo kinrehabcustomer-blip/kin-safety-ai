@@ -1,20 +1,17 @@
 {% set items = rows if rows is defined else recent %}
-<table>
-  <tr><th>เวลา</th><th>ระดับ</th><th>เหตุการณ์</th><th>ห้อง/เตียง</th><th class="hide-sm">ภาพ</th><th>ผลยืนยัน</th></tr>
+<ul class="ev">
   {% for e in items %}
-  <tr>
-    <td><a href="/events/{{ e.id }}">{{ e.ts|ts }}</a></td>
-    <td><span class="sev sev-{{ e.severity }}">{{ e.severity }}</span></td>
-    <td><a href="/events/{{ e.id }}">{{ TYPE_TH.get(e.type, e.type) }}</a>
-      {% for t in e.tags %}<span class="tag tag-{{ t }}">{{ TAG_TH.get(t, t) }}</span>{% endfor %}
-      {% if e.mode == 'shadow' %}<span class="tag">shadow</span>{% endif %}</td>
-    <td>{{ e.room_name }}{% if e.bed_id %} / {{ e.bed_id }}{% endif %}</td>
-    <td class="hide-sm">{% if e.snapshot_path %}<a href="/events/{{ e.id }}"><img class="thumb" loading="lazy" src="/media/{{ e.id }}/snapshot" alt="" onerror="this.style.display='none'"></a>{% endif %}</td>
-    <td>{% if e.label == 'true_positive' %}<span class="lbl-true_positive">แจ้งถูก</span>
-        {% elif e.label == 'false_positive' %}<span class="lbl-false_positive">แจ้งผิด</span>
-        {% elif e.severity != 'SYSTEM' %}<a href="/events/{{ e.id }}">ยังไม่ยืนยัน</a>{% endif %}</td>
-  </tr>
+  <li><a href="/events/{{ e.id }}">
+    {% if e.snapshot_path %}<img class="thumb" loading="lazy" src="/media/{{ e.id }}/snapshot" alt="" onerror="this.outerHTML='<span class=&quot;thumb none&quot;>ไม่มีภาพ</span>'">{% else %}<span class="thumb none">ไม่มีภาพ</span>{% endif %}
+    <span class="when"><b>{{ e.ts|ts('%H:%M') }}</b> <span class="muted">{{ e.ts|ts('%Y-%m-%d') }}</span></span>
+    <span class="what"><b>{{ TYPE_TH.get(e.type, e.type) }}</b> · ห้อง {{ e.room_name }}{% if e.bed_id %} · เตียง {{ e.bed_id }}{% endif %}<br>
+      {% for t in e.tags %}<span class="tag tag-{{ t }}">{{ TAG_TH.get(t, t) }}</span>{% endfor %}{% if e.mode == 'shadow' %}<span class="tag">shadow</span>{% endif %}</span>
+    <span><span class="sev sev-{{ e.severity }}">{{ SEV_TH.get(e.severity, e.severity) }}</span><br>
+      {% if e.label == 'true_positive' %}<span class="lbl-true_positive">แจ้งถูก</span>
+      {% elif e.label == 'false_positive' %}<span class="lbl-false_positive">แจ้งผิด</span>
+      {% elif e.severity != 'SYSTEM' %}<span class="muted">ยังไม่ยืนยัน</span>{% endif %}</span>
+  </a></li>
   {% else %}
-  <tr><td colspan="6" class="muted">ไม่มีเหตุการณ์</td></tr>
+  <li class="none">ไม่มีเหตุการณ์</li>
   {% endfor %}
-</table>
+</ul>

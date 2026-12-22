@@ -22,6 +22,7 @@ from typing import Any, Dict, Optional, Protocol
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.templating import Jinja2Templates
 
@@ -33,7 +34,49 @@ from ..types import SEVERITY, TAG_TH, TYPE_TH
 log = logging.getLogger(__name__)
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
+STATIC_DIR = Path(__file__).parent / "static"            # css + ฟอนต์ (ไม่มีข้อมูลผู้ป่วย — ไม่ต้อง login)
 REAL_MODE_SECONDS = 300      # โหมดภาพจริงกลับเป็นเส้นแกนเองหลังเท่านี้
+
+
+SEV_TH = {"CRITICAL": "ฉุกเฉิน", "WARNING": "ควรไปดู", "SYSTEM": "ระบบ"}
+RISK_TH = {
+    "fall_check": "สงสัยว่าล้ม กำลังตรวจซ้ำ",
+    "legs_over_edge": "ขาพ้นขอบเตียง",
+    "torso_over_edge": "ลำตัวพ้นขอบเตียง",
+    "over_moving": "มีสิ่งพ้นขอบเตียงและยังขยับ อาจเป็นขาใต้ผ้าห่ม",
+    "over_still": "มีสิ่งพ้นขอบเตียงแต่นิ่ง อาจเป็นชายผ้าห่ม",
+}
+TIMELINE_HOURS = 12
+LANES = (
+    ("ล้ม / อยู่บนพื้น", "crit", ("FALL", "ON_FLOOR")),
+    ("ลุก / เสี่ยงตกเตียง", "warn", ("BED_EXIT", "BED_EDGE_RISK", "NOT_RETURNED")),
+    ("มีสิ่งพ้นขอบเตียง", "watch", ("COVERED_EDGE",)),
+    ("กล้อง", "soft", ("CAMERA_OFFLINE", "CAMERA_ONLINE")),
+)
+
+
+def build_timeline(rows: list, now: float, hours: int = TIMELINE_HOURS) -> Dict[str, Any]:
+    """ตำแหน่ง (%) ของเหตุการณ์บนแถบเวลา แยกแถวตามกลุ่ม."""
+    start, span = now - hours * 3600.0, hours * 3600.0
+    lanes = []
+    for name, color, types in LANES:
+        evs = [{"id": e["id"], "pos": round((float(e["ts"]) - start) / span * 100, 2),
+                "text": "%s %s ห้อง %s%s" % (_fmt_ts(e["ts"], "%H:%M"), TYPE_TH.get(e["type"], e["type"]), e["room_name"],
+                                             " เตียง %s" % e["bed_id"] if e.get("bed_id") else "")}
+               for e in rows if e["type"] in types and start <= float(e["ts"]) <= now]
+        lanes.append({"name": name, "color": color, "events": evs})
+    ticks = [{"pos": round(i / hours * 100, 2), "text": _fmt_ts(start + i * 3600, "%H:%M")} for i in range(0, hours + 1, 3)]
+    return {"lanes": lanes, "ticks": ticks}
+
+
+def build_kpi(snap: Dict[str, Any], events: int) -> Dict[str, int]:
+    cams = snap.get("cameras") or []
+    beds = [st for c in cams for st in (c.get("beds") or {}).values()]
+    return {
+        "attention": len({(c.get("camera_id"), r.get("bed")) for c in cams for r in (c.get("risks") or [])}),
+        "occupied": sum(1 for st in beds if st == "OCCUPIED"), "beds": len(beds), "events": events,
+        "online": sum(1 for c in cams if c.get("online")), "cameras": len(cams),
+    }
 
 
 def _skel_rel(rel: Optional[str]) -> Optional[str]:
@@ -137,7 +180,9 @@ def create_app(
     app = FastAPI(title="YamRatri", docs_url=None, redoc_url=None, openapi_url=None)
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
     templates.env.filters["ts"] = _fmt_ts
-    templates.env.globals.update(TYPE_TH=TYPE_TH, TAG_TH=TAG_TH, SEVERITY=SEVERITY)
+    templates.env.globals.update(TYPE_TH=TYPE_TH, TAG_TH=TAG_TH, SEVERITY=SEVERITY, SEV_TH=SEV_TH, RISK_TH=RISK_TH,
+                                 css_v=int((STATIC_DIR / "app.css").stat().st_mtime))
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     security = HTTPBasic(realm="YamRatri")
     data_root = Path(data_dir).resolve()
 
@@ -195,7 +240,11 @@ def create_app(
         active = [e for e in db.list_events(limit=50, label="none")
                   if e.get("severity", SEVERITY.get(e.get("type"), "")) == "CRITICAL" and now - float(e["ts"]) <= 15 * 60
                   and "unsure" not in (e.get("tags") or [])]
-        return render(request, "status.html", snap=snap, recent=recent, today=today, now=now, active=active)
+        since = datetime.fromtimestamp(now - TIMELINE_HOURS * 3600).strftime("%Y-%m-%d")
+        rows = [e for e in db.list_events(date_from=since, limit=1000) if float(e["ts"]) >= now - TIMELINE_HOURS * 3600]
+        n = sum(1 for e in rows if SEVERITY.get(e["type"]) != "SYSTEM")
+        return render(request, "status.html", snap=snap, recent=recent, today=today, now=now, active=active,
+                      kpi=build_kpi(snap, n), timeline=build_timeline(rows, now))
 
     @app.post("/unlock")
     def unlock(request: Request, passcode: str = Form(""), next: str = Form("/"),  # noqa: A002
@@ -327,14 +376,14 @@ def create_app(
         cams = [c.get("camera_id") for c in (status.snapshot().get("cameras") or []) if c.get("camera_id")]
         names = {c["camera_id"]: c.get("room_name") or "" for c in (status.snapshot().get("cameras") or [])
                  if c.get("camera_id")}
-        return render(request, "live.html", cams=sorted(cams), names=names)
+        return render(request, "live.html", cams=sorted(cams), names=names, own_unlock=True)
 
     @app.get("/view", response_class=HTMLResponse)
     def view(request: Request, _u: str = Depends(auth)):
         """ภาพจากกล้องล้วน ไม่มีโครงกระดูก · ต้องปลดล็อกด้วยรหัส และหมดเวลาเอง."""
         snap = status.snapshot().get("cameras") or []
         names = {c["camera_id"]: c.get("room_name") or "" for c in snap if c.get("camera_id")}
-        return render(request, "view.html", cams=sorted(names), names=names)
+        return render(request, "view.html", cams=sorted(names), names=names, own_unlock=True)
 
     @app.get("/preview/{camera_id}.jpg")
     def preview(request: Request, camera_id: str, real: int = 0, w: int = 0, plain: int = 0, _u: str = Depends(auth)):

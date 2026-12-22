@@ -1,14 +1,14 @@
 {% extends "base.html" %}
 {% block title %}สรุป · ยามราตรี{% endblock %}
 {% block content %}
-<h1>สรุปรายวัน / ส่งออก CSV</h1>
+<h1 style="margin-bottom:16px">สรุปรายวัน</h1>
 <form class="filters" method="get" action="/export">
   <label>ตั้งแต่วันที่ <input type="date" name="date_from" value="{{ date_from }}"></label>
   <label>ถึงวันที่ <input type="date" name="date_to" value="{{ date_to }}"></label>
   <button class="btn-primary" type="submit">แสดง</button>
   <a class="btn" href="/export/daily.csv?date_from={{ date_from }}&date_to={{ date_to }}">ดาวน์โหลด CSV</a>
 </form>
-<table>
+<div class="tbl"><table>
   <tr><th>วันที่</th><th>ห้อง</th><th>ประเภท</th><th>โหมด</th><th class="num">ทั้งหมด</th>
       <th class="num">แจ้งถูก</th><th class="num">แจ้งผิด</th><th class="num">ยังไม่ยืนยัน</th><th class="num">ส่งจริง</th></tr>
   {% for r in rows %}
@@ -18,6 +18,6 @@
   {% else %}
   <tr><td colspan="9" class="muted">ไม่มีข้อมูลในช่วงนี้</td></tr>
   {% endfor %}
-</table>
-<p class="muted">เกณฑ์ก่อนเปิด live: แจ้งผิด ≤ 1 ครั้ง / ห้อง / คืน · ดู docs/shadow_mode_guide.md</p>
+</table></div>
+<p class="muted" style="margin-top:14px">เกณฑ์ก่อนเปิด live: แจ้งผิด ≤ 1 ครั้ง / ห้อง / คืน · ดู docs/shadow_mode_guide.md</p>
 {% endblock %}

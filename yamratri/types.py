@@ -93,6 +93,7 @@ class Detection:
 SEVERITY = {
     "BED_EXIT": "WARNING",
     "BED_EDGE_RISK": "WARNING",
+    "COVERED_EDGE": "WARNING",
     "NOT_RETURNED": "WARNING",
     "FALL": "CRITICAL",
     "ON_FLOOR": "CRITICAL",
@@ -103,6 +104,7 @@ SEVERITY = {
 TYPE_TH = {
     "BED_EXIT": "ลุกจากเตียง",
     "BED_EDGE_RISK": "เสี่ยงตกเตียง",
+    "COVERED_EDGE": "มีสิ่งพ้นขอบเตียง",
     "NOT_RETURNED": "ลุกแล้วไม่กลับเตียง",
     "FALL": "ล้ม",
     "ON_FLOOR": "นอนอยู่บนพื้น",
@@ -128,6 +130,8 @@ TAG_TH = {
     "legs_over_edge": "ขาพ้นขอบเตียง",
     "torso_over_edge": "ลำตัวเอียงออกนอกเตียง",
     "restless": "ขยับขาถี่",
+    "over_moving": "ส่วนที่พ้นขอบยังขยับ อาจเป็นขาใต้ผ้าห่ม",
+    "over_still": "ส่วนที่พ้นขอบนิ่ง อาจเป็นชายผ้าห่ม",
 }
 
 

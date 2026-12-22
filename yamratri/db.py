@@ -196,6 +196,6 @@ def _row(r: sqlite3.Row) -> Dict[str, Any]:
             d["tags"] = json.loads(d["tags"]) if d["tags"] else []
         except ValueError:
             d["tags"] = []
-    if "sent" in d:
+    if "sent" in d and "id" in d:            # แถวเหตุการณ์ · ในสรุปรายวัน sent คือจำนวนครั้ง
         d["sent"] = bool(d["sent"])
     return d

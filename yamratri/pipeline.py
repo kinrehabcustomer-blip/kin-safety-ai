@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 
 from .alerter import AlertDispatcher
+from .bed_motion import BedMotionMonitor
 from .capture import FramePacket
 from .config import Section, Zones
 from .db import EventDB
@@ -52,6 +53,7 @@ class CameraPipeline:
         self.rules = rules
         self.estimator = estimator
         self.engine = RulesEngine(camera_id, room_name, zones, rules)
+        self.bed_motion = BedMotionMonitor(camera_id, room_name, zones, rules)
         self.recorder = recorder
         self.db = db
         self.dispatcher = dispatcher
@@ -79,6 +81,10 @@ class CameraPipeline:
         self.infer_ms = 0.9 * self.infer_ms + 0.1 * (time.perf_counter() - t0) * 1000 if self.frames else \
             (time.perf_counter() - t0) * 1000
         events = self.engine.process(pkt.ts, dets)
+        try:
+            events = events + self.bed_motion.process(pkt.ts, pkt.frame, dets, self.engine)
+        except Exception:  # noqa: BLE001 — ส่วนเสริมพังต้องไม่ทำให้การแจ้งเตือนล้มหยุด
+            log.exception("[%s] bed motion failed", self.camera_id)
         self.last_dets = dets
         self.last_ts = pkt.ts
         self.frames += 1
@@ -121,18 +127,20 @@ class CameraPipeline:
         try:
             return render_skeleton(w, h, dets, self.zones, self.engine.bed_status(), self.engine.track_levels(ts),
                                    ts=ts, room=self.room_name, kp_conf=float(self.rules.tracking.keypoint_conf),
-                                   highlight=highlight, event_label=event_label)
+                                   highlight=highlight, event_label=event_label,
+                                   bed_motion=self.bed_motion.summary())
         except Exception:  # noqa: BLE001
             log.exception("[%s] skeleton view failed", self.camera_id)
             return render_message(w, h, "โหมดเส้นแกนขัดข้อง — ไม่แสดงภาพ", ts)
 
     def set_room_name(self, name: str) -> None:
         """เปลี่ยนชื่อห้องระหว่างรัน (ไม่รีเซ็ตสถานะเตียง/คน)."""
-        self.room_name = self.engine.room_name = name
+        self.room_name = self.engine.room_name = self.bed_motion.room_name = name
 
     def set_zones(self, zones: Zones) -> None:
         """โหลดโซนเตียงใหม่ระหว่างรัน (สร้าง RulesEngine ใหม่ — สถานะ track เริ่มใหม่)."""
         self.engine = RulesEngine(self.camera_id, self.room_name, zones, self.rules)
+        self.bed_motion = BedMotionMonitor(self.camera_id, self.room_name, zones, self.rules)
         self.zones = zones
 
     def raw_jpeg(self, quality: int = 80) -> Optional[bytes]:
@@ -194,5 +202,7 @@ class CameraPipeline:
             "beds": self.engine.bed_status(),
             "people": len(self.last_dets),
             "last_frame_ts": self.last_ts,
-            "risks": self.engine.risk_summary(),
+            "risks": self.engine.risk_summary() + self.bed_motion.risk_summary(),
+            "bed_motion": {bid: {k: x for k, x in m.items() if k != "cells"}
+                           for bid, m in self.bed_motion.summary().items()},
         }

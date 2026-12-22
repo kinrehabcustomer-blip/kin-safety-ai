@@ -358,3 +358,33 @@ def test_view_page_plain_images_need_unlock(tmp_path, monkeypatch):
     page = client.get("/view", auth=AUTH).text
     assert "plain=1" in page and 'name="passcode"' not in page
     assert client.get("/preview/cam01.jpg?plain=1&w=480", auth=AUTH).status_code == 200 and seen == [(True, True)]
+
+
+def test_overview_shows_motion_under_blanket_and_edge_risk(tmp_path, monkeypatch):
+    m = {"state": "moving", "label": "ขยับใต้ผ้าห่ม", "present": True, "seen": False, "over": False, "over_seconds": 0,
+         "still_seconds": 0, "minutes": [0, 4, 9]}
+    cams = [{"camera_id": "cam01", "room_name": "101", "online": True, "fps": 2.5, "beds": {"1": "OCCUPIED", "2": "OCCUPIED"},
+             "bed_motion": {"1": m, "2": dict(m, over=True, over_seconds=25)},
+             "risks": [{"track": -1, "kind": "over_moving", "bed": "2", "seconds": 25}]}]
+    monkeypatch.setattr(Status, "snapshot", lambda self: {"mode": "shadow", "updated": 1.0, "cameras": cams})
+    client = TestClient(create_app(EventDB(tmp_path / "e.db"), tmp_path, Status(), *AUTH))
+    t = client.get("/", auth=AUTH).text
+    assert "ขยับใต้ผ้าห่ม" in t and "อาจเป็นขาใต้ผ้าห่ม · 25 วินาที" in t and 'class="room hot"' in t
+    assert "ไม่ได้แปลว่าผู้ป่วยปลอดภัย" in t
+
+
+def test_timeline_and_static_files(tmp_path):
+    import time as _t
+    from yamratri.dashboard.server import build_timeline
+
+    now = _t.time()
+    db = EventDB(tmp_path / "e.db")
+    for et, ago in (("FALL", 6), ("COVERED_EDGE", 1), ("BED_EXIT", 13)):
+        db.insert_event(Event(type=et, ts=now - ago * 3600, camera_id="cam01", room_name="101", bed_id="1"))
+    tl = build_timeline(db.list_events(), now)
+    assert [len(x["events"]) for x in tl["lanes"]] == [1, 0, 1, 0] and tl["lanes"][0]["events"][0]["pos"] == 50.0
+    client = TestClient(create_app(db, tmp_path, Status(), *AUTH))
+    assert client.get("/static/app.css").status_code == 200 and "http" not in client.get("/static/app.css").text
+    assert client.get("/static/../server.py").status_code == 404
+    page = client.get("/", auth=AUTH).text
+    assert "https://" not in page                         # เครื่องอยู่ใน LAN ต้องไม่พึ่งอินเทอร์เน็ต
