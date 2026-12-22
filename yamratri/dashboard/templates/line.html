@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}ตั้งค่า LINE · ยามราตรี{% endblock %}
+{% block content %}
+<h1>ตั้งค่า LINE</h1>
+{% if ok_msg %}<p class="card" role="status"><strong class="lbl-true_positive">{{ ok_msg }}</strong></p>{% endif %}
+{% if err_msg %}<p class="card" role="alert"><strong class="lbl-false_positive">{{ err_msg }}</strong></p>{% endif %}
+{% if not env_ok %}<p class="card" role="alert">ไม่พบไฟล์ .env บนเครื่องนี้ จึงบันทึกค่าไม่ได้</p>{% endif %}
+
+<form class="card" method="post" action="/line/save" autocomplete="off" style="margin-bottom:18px;max-width:640px">
+  <h3 style="margin-bottom:6px">1. ใส่ค่าจาก LINE Developers</h3>
+  <p class="muted">ค่าเก็บในไฟล์ .env ของเครื่องนี้เท่านั้น ไม่แสดงกลับมาที่หน้านี้ ไม่ลงบันทึกระบบ · ใช้เมื่อเข้าหน้านี้ผ่านวง LAN หรือ Tailscale ของตัวเองเท่านั้น</p>
+  <div style="margin-bottom:10px">
+    <label for="token"><b>Channel access token (long-lived)</b></label><br>
+    <input id="token" name="token" type="password" autocomplete="new-password" spellcheck="false" style="width:100%;max-width:560px"
+      placeholder="{% if has_token %}บันทึกไว้แล้ว ({{ token_hint }}) · เว้นว่างถ้าไม่เปลี่ยน{% else %}วาง token ทั้งสาย{% endif %}"{% if not has_token %} required{% endif %}>
+    <div class="muted">หา: LINE Developers &gt; เลือก channel &gt; แท็บ Messaging API &gt; Channel access token (long-lived) &gt; Issue</div>
+  </div>
+  <div style="margin-bottom:10px">
+    <label for="to"><b>ID ผู้รับแจ้งเตือน</b></label><br>
+    <input id="to" name="to" type="text" autocomplete="off" spellcheck="false" maxlength="40" style="width:100%;max-width:560px"
+      placeholder="{% if to_kind %}บันทึกไว้แล้ว ({{ 'กลุ่ม' if to_kind == 'group' else 'คนเดียว' }} {{ to_hint }}) · เว้นว่างถ้าไม่เปลี่ยน{% else %}ขึ้นต้นด้วย U หรือ C ตามด้วยตัวอักษร 32 ตัว{% endif %}"{% if not to_kind %} required{% endif %}>
+    <div class="muted">ทดลองคนเดียวก่อน: เพิ่ม LINE OA เป็นเพื่อน แล้วคัดลอก <b>Your user ID</b> จากแท็บ Basic settings (ไม่ใช่ LINE ID ที่ใช้ค้นหาเพื่อน) · ส่งเข้ากลุ่ม: ใช้ Group ID (ขึ้นต้นด้วย C) ซึ่งหาได้ด้วย <code>tools/line_setup.py</code> บนเครื่อง</div>
+  </div>
+  <button class="btn-primary" type="submit">ตรวจกับ LINE แล้วบันทึก</button>
+</form>
+
+<form class="card" method="post" action="/line/test" style="margin-bottom:18px;max-width:640px">
+  <h3 style="margin-bottom:6px">2. ส่งข้อความทดสอบ</h3>
+  <p class="muted">ส่ง 1 ข้อความไปยังผู้รับที่บันทึกไว้ (นับเป็น 1 ข้อความในโควตาของ LINE OA · ถ้าส่งเข้ากลุ่ม นับตามจำนวนสมาชิก)</p>
+  <button type="submit"{% if not (has_token and to_kind) %} disabled{% endif %}>ส่งข้อความทดสอบ</button>
+</form>
+
+<div class="card" style="margin-bottom:18px;max-width:640px">
+  <h3 style="margin-bottom:6px">3. โหมดส่งแจ้งเตือน</h3>
+  <p>ในไฟล์ตั้งไว้: <b>{{ 'LIVE · ส่งจริง' if file_mode == 'live' else 'SHADOW · บันทึกอย่างเดียว' }}</b> · ระบบที่กำลังรันอยู่: <b>{{ mode|upper }}</b>
+  {% if file_mode != mode %}<span class="muted">(ต่างกัน — กด restart เพื่อใช้ค่าในไฟล์)</span>{% endif %}</p>
+  <p class="muted">LIVE จะส่งเข้า LINE เมื่อล้ม นอนอยู่บนพื้น และกล้องดับ · LINE เป็นตัวช่วยเสริม เจ้าหน้าที่ยังต้องเฝ้าตามปกติ · แนะนำให้ผ่านการทดสอบล้มจริงและ SHADOW อย่างน้อย 14 คืนก่อน</p>
+  {% if file_mode == 'live' %}
+  <form method="post" action="/line/mode"><input type="hidden" name="mode" value="shadow"><button type="submit">กลับเป็น SHADOW (หยุดส่ง)</button></form>
+  {% else %}
+  <form method="post" action="/line/mode" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+    <input type="hidden" name="mode" value="live">
+    <label for="confirm">พิมพ์ live เพื่อยืนยัน</label>
+    <input id="confirm" name="confirm" autocomplete="off" style="width:90px">
+    <button type="submit"{% if not (has_token and to_kind) %} disabled{% endif %}>ตั้งเป็น LIVE</button>
+  </form>
+  {% endif %}
+</div>
+
+<form class="card" method="post" action="/line/restart" style="max-width:640px">
+  <h3 style="margin-bottom:6px">4. restart ระบบ</h3>
+  <p class="muted">ค่าใหม่ใช้หลัง restart · ระหว่างนั้นระบบหยุดเฝ้าประมาณ 1–2 นาที ให้เจ้าหน้าที่ดูเตียงแทน</p>
+  <button type="submit">restart ตอนนี้</button>
+</form>
+{% endblock %}

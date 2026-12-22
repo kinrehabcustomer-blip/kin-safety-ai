@@ -292,3 +292,106 @@ def test_preview_since_skips_unchanged_frames(tmp_path, monkeypatch):
     assert client.get("/preview/cam01.jpg?bare=1&since=5", auth=AUTH).status_code == 200
     seq["n"] = 1                                                            # service รีสตาร์ต เลขเริ่มใหม่
     assert client.get("/preview/cam01.jpg?bare=1&since=6", auth=AUTH).status_code == 200
+
+
+# ---------------------------------------------------------------- /line (ตั้งค่า LINE)
+
+TOK = "A" * 60
+UID = "U" + "0123456789abcdef" * 2
+
+
+class FakeLine:
+    def __init__(self, bad=False):
+        self.bad, self.sent = bad, []
+
+    def info(self):
+        from yamratri.line_admin import LineError
+        if self.bad:
+            raise LineError("token ไม่ถูกต้องหรือหมดอายุ")
+        return {}
+
+    def push_test(self, to):
+        self.sent.append(to)
+
+
+@pytest.fixture()
+def line_env(tmp_path):
+    envf = tmp_path / ".env"
+    envf.write_text("MODE=shadow\nRTSP_CAM01=rtsp://u:p@h/1\nDASHBOARD_PASSWORD=pw-123\n", encoding="utf-8")
+    fake = FakeLine()
+    restarts = []
+    app = create_app(EventDB(tmp_path / "e.db"), tmp_path, Status(), *AUTH, env_path=envf,
+                     line_api_factory=lambda token: fake, restart_service=lambda: restarts.append(1) or True)
+    return TestClient(app), envf, fake, restarts
+
+
+def test_line_page_needs_login_and_hides_token(line_env):
+    c, envf, _, _ = line_env
+    assert c.get("/line").status_code == 401
+    assert c.post("/line/save", data={"token": TOK, "to": UID}).status_code == 401
+    r = c.post("/line/save", data={"token": TOK, "to": UID}, auth=AUTH, follow_redirects=False)
+    assert r.status_code == 303 and "ok=saved" in r.headers["location"]
+    page = c.get("/line", auth=AUTH).text
+    assert TOK not in page and UID not in page and "…AAAA" in page
+
+
+def test_line_save_keeps_other_lines_and_private_mode(line_env):
+    c, envf, _, _ = line_env
+    c.post("/line/save", data={"token": " " + TOK[:30] + "\n" + TOK[30:], "to": UID}, auth=AUTH)
+    text = envf.read_text()
+    assert "LINE_CHANNEL_ACCESS_TOKEN=%s\n" % TOK in text and "LINE_GROUP_ID=%s\n" % UID in text
+    assert "MODE=shadow" in text and "RTSP_CAM01=rtsp://u:p@h/1" in text and "DASHBOARD_PASSWORD=pw-123" in text
+    assert (envf.stat().st_mode & 0o777) == 0o600
+    assert list(envf.parent.glob(".env.bak-*"))
+
+
+def test_line_save_rejects_bad_values_without_writing(line_env):
+    c, envf, fake, _ = line_env
+    before = envf.read_text()
+    for data in ({"token": "short", "to": UID}, {"token": TOK, "to": "Uabc"}, {"token": "", "to": UID}):
+        r = c.post("/line/save", data=data, auth=AUTH, follow_redirects=False)
+        assert "err=" in r.headers["location"]
+    fake.bad = True
+    r = c.post("/line/save", data={"token": TOK, "to": UID}, auth=AUTH, follow_redirects=False)
+    assert "err=" in r.headers["location"]
+    assert envf.read_text() == before
+
+
+def test_line_blank_fields_keep_saved_values(line_env):
+    c, envf, _, _ = line_env
+    c.post("/line/save", data={"token": TOK, "to": UID}, auth=AUTH)
+    new_uid = "U" + "f" * 32
+    c.post("/line/save", data={"token": "", "to": new_uid}, auth=AUTH)
+    assert "LINE_CHANNEL_ACCESS_TOKEN=%s" % TOK in envf.read_text() and "LINE_GROUP_ID=%s" % new_uid in envf.read_text()
+
+
+def test_line_test_message_and_restart(line_env):
+    c, envf, fake, restarts = line_env
+    assert "err=" in c.post("/line/test", auth=AUTH, follow_redirects=False).headers["location"]
+    c.post("/line/save", data={"token": TOK, "to": UID}, auth=AUTH)
+    assert "ok=tested" in c.post("/line/test", auth=AUTH, follow_redirects=False).headers["location"]
+    assert fake.sent == [UID]
+    c.post("/line/restart", auth=AUTH)
+    assert restarts == [1]
+
+
+def test_line_live_needs_confirm_and_saved_keys(line_env):
+    c, envf, _, _ = line_env
+    r = c.post("/line/mode", data={"mode": "live", "confirm": "live"}, auth=AUTH, follow_redirects=False)
+    assert "err=" in r.headers["location"] and "MODE=shadow" in envf.read_text()          # ยังไม่มี token
+    c.post("/line/save", data={"token": TOK, "to": UID}, auth=AUTH)
+    r = c.post("/line/mode", data={"mode": "live", "confirm": ""}, auth=AUTH, follow_redirects=False)
+    assert "err=" in r.headers["location"] and "MODE=shadow" in envf.read_text()
+    c.post("/line/mode", data={"mode": "live", "confirm": "live"}, auth=AUTH)
+    assert "MODE=live" in envf.read_text() and envf.read_text().count("MODE=") == 1
+    c.post("/line/mode", data={"mode": "shadow"}, auth=AUTH)
+    assert "MODE=shadow" in envf.read_text()
+
+
+def test_line_forms_refuse_cross_site(line_env):
+    c, envf, _, restarts = line_env
+    before = envf.read_text()
+    r = c.post("/line/save", data={"token": TOK, "to": UID}, auth=AUTH, headers={"Origin": "https://evil.example"})
+    assert r.status_code == 403
+    assert c.post("/line/restart", auth=AUTH, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert envf.read_text() == before and not restarts

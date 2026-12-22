@@ -29,6 +29,7 @@ from fastapi.templating import Jinja2Templates
 from ..config import (CONFIG_DIR, Bed, Zones, clean_room_name, load_room_names, load_zones, save_room_names,
                       save_zones)
 from ..db import LABELS, EventDB
+from .. import line_admin
 from ..types import SEVERITY, TAG_TH, TYPE_TH
 
 log = logging.getLogger(__name__)
@@ -175,6 +176,9 @@ def create_app(
     user: str,
     password: str,
     zones_dir: Optional[Path] = None,
+    env_path: Optional[Path] = None,
+    line_api_factory: Any = None,
+    restart_service: Any = None,
 ) -> FastAPI:
     if not password:
         raise ValueError("DASHBOARD_PASSWORD is empty")
@@ -503,6 +507,118 @@ def create_app(
                               "critical": SEVERITY.get(e["type"]) == "CRITICAL", "room": e.get("room_name") or e["camera_id"],
                               "camera": e["camera_id"],
                               "bed": e.get("bed_id") or "", "time": _fmt_ts(e["ts"])} for e in rows])
+
+    # ---------------- ตั้งค่า LINE (กรอกในฟอร์ม · token อยู่ใน .env ของเครื่องนี้ ไม่ส่งกลับมาที่หน้าเว็บ)
+    from ..config import PROJECT_ROOT
+    env_file = Path(env_path) if env_path else PROJECT_ROOT / ".env"
+    make_api = line_api_factory or (lambda token: line_admin.LineApi(token))
+
+    def do_restart() -> bool:
+        if restart_service:
+            return bool(restart_service())
+        import subprocess
+        try:
+            subprocess.Popen(["systemctl", "--user", "restart", "yamratri"], start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+        except OSError:
+            return False
+
+    def same_origin(request: Request) -> None:
+        """กันเว็บอื่นสั่งฟอร์มแทนผู้ใช้ที่ล็อกอินค้างไว้."""
+        host = request.headers.get("host", "")
+        origin = request.headers.get("origin")
+        if origin:
+            if origin.split("://", 1)[-1] != host:
+                raise HTTPException(403, "cross-origin request refused")
+        elif request.headers.get("sec-fetch-site") == "cross-site":
+            raise HTTPException(403, "cross-origin request refused")
+
+    def line_back(code: str, ok: bool = True) -> RedirectResponse:
+        return RedirectResponse("/line?%s=%s" % ("ok" if ok else "err", code), status_code=303)
+
+    LINE_MSG = {
+        "saved": "บันทึกแล้ว · ยังไม่ส่งแจ้งเตือนจริงจนกว่าจะเปิดโหมด LIVE และ restart",
+        "tested": "ส่งข้อความทดสอบแล้ว ตรวจใน LINE ว่าได้รับ",
+        "restarting": "กำลัง restart ระบบ หน้านี้จะโหลดไม่ได้ 1–2 นาที แล้วค่อยรีเฟรช",
+        "live": "ตั้งเป็น LIVE ในไฟล์แล้ว · กด restart เพื่อให้เริ่มส่งจริง",
+        "shadow": "ตั้งเป็น SHADOW ในไฟล์แล้ว · กด restart เพื่อให้หยุดส่ง",
+    }
+
+    @app.get("/line", response_class=HTMLResponse)
+    def line_page(request: Request, _u: str = Depends(auth)):
+        env = line_admin.read_env_file(env_file)
+        token, to = env.get("LINE_CHANNEL_ACCESS_TOKEN", ""), env.get("LINE_GROUP_ID", "")
+        q = request.query_params
+        ok_code, err = q.get("ok", ""), q.get("err", "")
+        return render(request, "line.html", has_token=bool(token), token_hint=line_admin.mask(token),
+                      to_kind=line_admin.recipient_kind(to), to_hint=line_admin.mask(to),
+                      file_mode=(env.get("MODE") or "shadow").lower(), env_ok=env_file.exists(),
+                      ok_msg=LINE_MSG.get(ok_code, ""), err_msg=err[:300] if err else "")
+
+    @app.post("/line/save")
+    async def line_save(request: Request, _u: str = Depends(auth)):
+        same_origin(request)
+        form = await request.form()
+        env = line_admin.read_env_file(env_file)
+        token = line_admin.clean_token(str(form.get("token") or "")) or env.get("LINE_CHANNEL_ACCESS_TOKEN", "")
+        to = "".join(str(form.get("to") or "").split()) or env.get("LINE_GROUP_ID", "")
+        if not env_file.exists():
+            return line_back("ไม่พบไฟล์ .env ของเครื่องนี้", ok=False)
+        if not token:
+            return line_back("ยังไม่ได้ใส่ Channel access token", ok=False)
+        if not line_admin.TOKEN_RE.match(token):
+            return line_back("token รูปแบบไม่ถูก ให้คัดลอก Channel access token (long-lived) ทั้งสายจาก LINE Developers", ok=False)
+        if not line_admin.ID_RE.match(to):
+            return line_back("ID ผู้รับไม่ถูกรูปแบบ ต้องขึ้นต้นด้วย U (คนเดียว) หรือ C (กลุ่ม) ตามด้วยตัวอักษร 32 ตัว", ok=False)
+        try:
+            make_api(token).info()                      # ตรวจ token กับ LINE ก่อนบันทึก
+            line_admin.update_env_file(env_file, {"LINE_CHANNEL_ACCESS_TOKEN": token, "LINE_GROUP_ID": to})
+        except line_admin.LineError as ex:
+            return line_back(str(ex), ok=False)
+        log.info("LINE settings saved from dashboard by %s (recipient=%s)", _u, line_admin.recipient_kind(to))
+        return line_back("saved")
+
+    @app.post("/line/test")
+    async def line_test(request: Request, _u: str = Depends(auth)):
+        same_origin(request)
+        env = line_admin.read_env_file(env_file)
+        token, to = env.get("LINE_CHANNEL_ACCESS_TOKEN", ""), env.get("LINE_GROUP_ID", "")
+        if not token or not line_admin.ID_RE.match(to):
+            return line_back("ยังไม่ได้บันทึก token และ ID ผู้รับ", ok=False)
+        try:
+            make_api(token).push_test(to)
+        except line_admin.LineError as ex:
+            return line_back(str(ex), ok=False)
+        return line_back("tested")
+
+    @app.post("/line/mode")
+    async def line_mode(request: Request, _u: str = Depends(auth)):
+        same_origin(request)
+        form = await request.form()
+        want = str(form.get("mode") or "")
+        if want not in ("live", "shadow"):
+            return line_back("โหมดไม่ถูกต้อง", ok=False)
+        env = line_admin.read_env_file(env_file)
+        if want == "live":
+            if str(form.get("confirm") or "").strip().lower() != "live":
+                return line_back("ไม่ได้พิมพ์คำว่า live ยืนยัน จึงยังไม่เปลี่ยนโหมด", ok=False)
+            if not env.get("LINE_CHANNEL_ACCESS_TOKEN") or not line_admin.ID_RE.match(env.get("LINE_GROUP_ID", "")):
+                return line_back("ยังไม่ได้บันทึก token และ ID ผู้รับ จึงเปิด LIVE ไม่ได้", ok=False)
+        try:
+            line_admin.update_env_file(env_file, {"MODE": want})
+        except (line_admin.LineError, OSError) as ex:
+            return line_back(str(ex), ok=False)
+        log.warning("MODE set to %s in .env from dashboard by %s (applies after restart)", want, _u)
+        return line_back(want)
+
+    @app.post("/line/restart")
+    async def line_restart(request: Request, _u: str = Depends(auth)):
+        same_origin(request)
+        if not do_restart():
+            return line_back("สั่ง restart ไม่สำเร็จ ให้รันเอง: systemctl --user restart yamratri", ok=False)
+        log.warning("service restart requested from dashboard by %s", _u)
+        return line_back("restarting")
 
     @app.get("/api/status")
     def api_status(_u: str = Depends(auth)):

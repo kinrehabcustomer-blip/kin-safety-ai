@@ -15,7 +15,7 @@
   <div class="brand">{{ icon('moon') }}ยามราตรี</div>
   <nav aria-label="เมนูหลัก">
     {% for href, name, ic in (('/', 'ภาพรวม', 'home'), ('/live', 'เรียลไทม์', 'live'), ('/events', 'เหตุการณ์', 'events'),
-                              ('/export', 'สรุป', 'report'), ('/view', 'ภาพจริง', 'camera'), ('/zones', 'ห้องและเตียง', 'bed')) %}
+                              ('/export', 'สรุป', 'report'), ('/view', 'ภาพจริง', 'camera'), ('/zones', 'ห้องและเตียง', 'bed'), ('/line', 'LINE', 'alert')) %}
     <a href="{{ href }}"{% if path == href or (href != '/' and path.startswith(href)) %} aria-current="page"{% endif %}>{{ icon(ic) }}<span>{{ name }}</span></a>
     {% endfor %}
   </nav>
