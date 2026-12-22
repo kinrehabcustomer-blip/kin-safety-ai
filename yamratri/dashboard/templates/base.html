@@ -22,26 +22,10 @@
   <div class="railfoot">ระบบช่วยเฝ้า ไม่ใช่ตัวแทนการเดินตรวจ</div>
 </header>
 <div>
-{% if real_on %}
-<div class="realbar"><strong>กำลังแสดงภาพจริง</strong><span>กลับเป็นโหมดเส้นแกนเองใน ~{{ real_left_min }} นาที</span>
-  <form method="post" action="/lock"><input type="hidden" name="next" value="{{ path }}"><button type="submit">กลับเป็นโหมดเส้นแกน</button></form></div>
-{% endif %}
 <div class="top">
   <span id="clock" aria-label="เวลา"></span>
   <span class="pill mode-{{ mode }}">{% if mode == 'live' %}LIVE<span class="long">· ส่งแจ้งเตือนจริง</span>{% else %}SHADOW<span class="long">· บันทึกอย่างเดียว</span>{% endif %}</span>
   <span class="sp"></span>
-  {% if not real_on %}
-  {% if real_enabled and not own_unlock %}
-  <details class="unlock"{% if unlock_err %} open{% endif %}><summary class="pill">{{ icon('shield') }}โหมดเส้นแกน<span class="long">· ไม่แสดงภาพจริง</span></summary>
-    <form method="post" action="/unlock">
-      <input type="hidden" name="next" value="{{ path }}">
-      <label for="pc">รหัสดูภาพจริง เฉพาะผู้มีสิทธิ์</label>
-      <input id="pc" type="password" name="passcode" autocomplete="off" required>
-      {% if unlock_err == 'bad' %}<span class="err">รหัสไม่ถูกต้อง</span>{% elif unlock_err == 'wait' %}<span class="err">ใส่ผิดหลายครั้ง รอ 1 นาที</span>{% elif unlock_err == 'disabled' %}<span class="err">โหมดภาพจริงปิดใช้งาน</span>{% endif %}
-      <button class="btn-primary" type="submit">ดูภาพจริง 5 นาที</button>
-    </form></details>
-  {% else %}<span class="pill">{{ icon('shield') }}โหมดเส้นแกน<span class="long">· ไม่แสดงภาพจริง</span></span>{% endif %}
-  {% endif %}
   <button type="button" id="theme" class="pill" aria-label="สลับจอมืด/จอสว่าง">{{ icon('sun') }}<span class="long">มืด/สว่าง</span></button>
 </div>
 <main>

@@ -9,34 +9,20 @@
   <span class="muted" id="net"></span>
   <button type="button" id="snd">{{ icon('sound') }}<span>เปิดเสียงเตือน</span></button>
   <button type="button" id="full">{{ icon('full') }}<span>เต็มจอ</span></button></div>
-{% if real_on %}<p class="muted">เปิดภาพจริงได้ทีละห้อง เหลือ ~{{ real_left_min }} นาที แล้วกลับเป็นเส้นแกนอัตโนมัติ</p>{% endif %}
-{% if real_enabled and not real_on %}
-<form id="unlockbox" class="card" method="post" action="/unlock" style="display:none;margin-bottom:14px">
-  <input type="hidden" name="next" value="/live">
-  <div class="row"><label for="pc2">รหัสผู้มีสิทธิ์ดูภาพจริง (หมดอายุใน 5 นาที)</label>
-  <input id="pc2" type="password" name="passcode" autocomplete="off" required>
-  <button class="btn-primary" type="submit">ปลดล็อก</button>
-  {% if unlock_err %}<span class="err">รหัสไม่ถูกต้องหรือถูกล็อกชั่วคราว</span>{% endif %}</div>
-</form>
-{% endif %}
 <div class="lw" id="wall" style="--n:{{ cols }}">
 {% for c in cams %}{% set room = names.get(c) or c %}
   <article class="lt t" id="t_{{ c }}">
     <button type="button" class="v" aria-label="ขยายห้อง {{ room }}" title="กดเพื่อขยาย"><img id="c_{{ c }}" alt="" data-cam="{{ c }}"><span class="m"></span></button>
     <div class="inf"><h2>ห้อง {{ room }}</h2><p class="al"></p><div class="bl" id="mv_{{ c }}"></div>
     <div class="ft">{% if names.get(c) %}<span class="muted">{{ c }}</span>{% endif %}
-    {% if real_enabled %}<button type="button" class="rb" data-cam="{{ c }}">{% if not real_on %}{{ icon('lock') }}{% endif %}<span>ภาพจริง</span></button>{% endif %}</div></div>
+    {% if real_enabled %}<button type="button" class="rb" data-cam="{{ c }}"><span>ภาพจริง</span></button>{% endif %}</div></div>
   </article>
 {% endfor %}
 </div>
 <script>
 (function(){
-  var REAL_ON={{ 'true' if real_on else 'false' }};
-  var REAL_LEFT={{ real_left_s|default(300)|int }};              // วินาทีที่เหลือของโหมดภาพจริง
   var MAX_LOADS=4;                                  // เบราว์เซอร์เปิดได้ ~6 สายต่อเครื่อง · เหลือไว้ให้ปุ่มกับสถานะ
   var loading=0, big=null, wall=document.getElementById('wall');
-  var box=document.getElementById('unlockbox');
-  if(box && {{ 'true' if unlock_err else 'false' }}) box.style.display='block';
 
   // 1 กล้อง = 1 ช่อง · ctl = คำขอที่กำลังโหลด · next = เวลาที่โหลดรอบถัดไปได้
   var tiles=[].map.call(wall.querySelectorAll('img'),function(im,i){
@@ -101,20 +87,8 @@
     tiles.forEach(function(t){ if(t.real){ t.real=false; show(t,null); } });
     setTimeout(function(){location.replace('/live')},1200);       // เผื่อเศษวินาทีให้เครื่องหมดเวลาก่อน
   }
-  if(REAL_ON) setTimeout(expire,REAL_LEFT*1000);
 
-  // กด 🔒 ที่กล้องไหน จำไว้ → ปลดล็อกแล้วเปิดภาพจริงของกล้องนั้นให้เลย ไม่ต้องกดซ้ำ
-  function want(v){ try{
-    if(v){ sessionStorage.setItem('yr_want',v+'|'+Date.now()); return ''; }
-    var s=(sessionStorage.getItem('yr_want')||'').split('|'); sessionStorage.removeItem('yr_want');
-    return Date.now()-(+s[1]||0)<120000?s[0]:'';
-  }catch(e){ return ''; } }
-  tiles.forEach(function(t){ if(t.btn) t.btn.onclick=function(){
-    if(REAL_ON){ setReal(t,!t.real); return; }
-    want(t.cam);
-    if(box){ box.style.display='block'; box.querySelector('input[name=passcode]').focus(); }
-  }; });
-  if(REAL_ON){ var c0=want(); tiles.forEach(function(t){ if(t.cam===c0) setReal(t,true); }); }
+  tiles.forEach(function(t){ if(t.btn) t.btn.onclick=function(){ setReal(t,!t.real); }; });   // กดที่ห้องไหน สลับห้องนั้นระหว่างเส้นแกน/ภาพจริง
   // กดภาพหรือกดป้ายเตือน = ขยายห้องนั้น · กดซ้ำหรือ Esc = กลับไปดูทุกห้อง
   function zoom(t){ big=t; wall.classList.toggle('one',!!t);
     tiles.forEach(function(o){ o.box.classList.toggle('big',o===t); o.im.parentNode.title=o===t?'กดเพื่อกลับไปดูทุกห้อง':'กดเพื่อขยาย'; });

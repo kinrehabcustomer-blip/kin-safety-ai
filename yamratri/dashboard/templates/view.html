@@ -3,19 +3,7 @@
 {% block title %}ภาพจริง · ยามราตรี{% endblock %}
 {% block content %}
 <h1>ภาพจริงจากกล้อง</h1>
-{% if not real_enabled %}
-<p class="muted" style="margin-top:12px">ยังไม่ได้ตั้งรหัสดูภาพจริง (DASHBOARD_REAL_PASSCODE ใน .env)</p>
-{% elif not real_on %}
-<form class="card" method="post" action="/unlock" style="max-width:460px;margin-top:16px;display:grid;gap:12px">
-  <input type="hidden" name="next" value="/view">
-  <p style="margin:0">หน้านี้เห็นหน้าผู้ป่วย ใช้เมื่อจำเป็นเท่านั้น และปิดเองใน 5 นาที</p>
-  <label for="pc">รหัสผู้มีสิทธิ์</label>
-  <input id="pc" type="password" name="passcode" autocomplete="off" required autofocus>
-  {% if unlock_err %}<span class="err">รหัสไม่ถูกต้องหรือถูกล็อกชั่วคราว</span>{% endif %}
-  <button class="btn-primary" type="submit">ดูภาพจริง 5 นาที</button>
-</form>
-{% else %}
-<p class="muted" style="margin:6px 0 16px">เหลือ <span id="left">{{ real_left_min }}</span> นาที แล้วปิดเอง · กดที่ภาพเพื่อขยายกล้องเดียว กดอีกครั้งเพื่อกลับ</p>
+<p class="muted" style="margin:6px 0 16px">กดที่ภาพเพื่อขยายกล้องเดียว กดอีกครั้งเพื่อกลับ</p>
 <div class="vw" id="vw">
 {% for c in cams %}
   <div class="tile t" data-cam="{{ c }}"><div class="v"><img alt="ภาพจริง {{ c }}"><div class="m"></div></div>
@@ -24,7 +12,7 @@
 </div>
 <script>
 (function(){
-  var LEFT={{ real_left_s|default(300)|int }}, vw=document.getElementById('vw'), big=null, loading=0;
+  var vw=document.getElementById('vw'), big=null, loading=0;
   var tiles=[].map.call(vw.querySelectorAll('.t'),function(el,i){
     return {el:el,cam:el.dataset.cam,im:el.querySelector('img'),msg:el.querySelector('.m'),ctl:null,url:'',seq:-1,next:Date.now()+i*120};
   });
@@ -55,11 +43,8 @@
     else { if(big) big.el.classList.remove('big'); big=t; t.el.classList.add('big'); vw.classList.add('one'); }
     t.next=0; pump(); }; });
   function expire(){ wipe(); setTimeout(function(){ location.replace('/view') },1200); }
-  setTimeout(expire, LEFT*1000);
-  setInterval(function(){ var m=Math.max(0,Math.ceil((LEFT-=30)/60)); document.getElementById('left').textContent=m; },30000);
   document.addEventListener('visibilitychange',function(){ if(document.hidden) wipe(); });   // สลับแท็บ/ล็อกจอ = เอาภาพออก
   pump(); setInterval(pump,40);
 })();
 </script>
-{% endif %}
 {% endblock %}

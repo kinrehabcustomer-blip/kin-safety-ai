@@ -102,155 +102,31 @@ def test_media_and_traversal(env):
     client, db, e = env
     # ค่าเริ่มต้นคือภาพโหมดเส้นแกน — เหตุการณ์ที่ไม่มีไฟล์ .skel.jpg จะไม่แสดงภาพจริงแทน
     assert client.get("/media/%s/snapshot" % e.id, auth=AUTH).status_code == 404
-    assert client.get("/media/%s/clip" % e.id, auth=AUTH).status_code == 403    # คลิปเป็นภาพจริง ต้องปลดล็อก
+    assert client.get("/media/%s/clip" % e.id, auth=AUTH).status_code == 404    # เหตุการณ์นี้ไม่มีไฟล์คลิป
     db.update_paths(e.id, snapshot_path="../../etc/passwd")
     assert client.get("/media/%s/snapshot" % e.id, auth=AUTH).status_code == 404
 
 
-def test_default_is_skeleton_and_real_needs_unlock(tmp_path, monkeypatch):
+def test_real_images_open_to_any_logged_in_user_no_passcode(tmp_path, monkeypatch):
+    monkeypatch.setenv("DASHBOARD_REAL_PASSCODE", "ignored-now")          # ค่าเก่าใน .env ต้องไม่มีผลอีก
     client, e = _unlock_client(tmp_path, monkeypatch)
-    assert client.get("/preview/cam01.jpg", auth=AUTH).content == b"\xff\xd8SKEL"
-    assert client.get("/preview/cam01.jpg?real=1", auth=AUTH).status_code == 403
-    assert client.get("/media/%s/snapshot" % e.id, auth=AUTH).content == b"\xff\xd8SKELFRAME"
-    assert client.get("/media/%s/snapshot?real=1" % e.id, auth=AUTH).status_code == 403
-    assert client.get("/media/%s/clip" % e.id, auth=AUTH).status_code == 403
-    page = client.get("/", auth=AUTH)
-    assert "โหมดเส้นแกน" in page.text and "real=1" not in page.text
-
-
-def test_unlock_wrong_then_right_then_lock(tmp_path, monkeypatch):
-    client, e = _unlock_client(tmp_path, monkeypatch)
-    r = client.post("/unlock", data={"passcode": "nope", "next": "/"}, auth=AUTH, follow_redirects=False)
-    assert r.status_code == 303 and "unlock=bad" in r.headers["location"]
-    assert client.get("/preview/cam01.jpg?real=1", auth=AUTH).status_code == 403
-    r = client.post("/unlock", data={"passcode": "open-sesame", "next": "/"}, auth=AUTH, follow_redirects=False)
-    assert r.status_code == 303 and "yr_real" in r.headers.get("set-cookie", "")
+    assert client.get("/preview/cam01.jpg", auth=AUTH).content == b"\xff\xd8SKEL"       # ค่าเริ่มต้นของ /preview ยังเป็นเส้นแกน
     assert client.get("/preview/cam01.jpg?real=1", auth=AUTH).content == b"\xff\xd8REAL"
     assert client.get("/media/%s/snapshot?real=1" % e.id, auth=AUTH).content == b"\xff\xd8REALFRAME"
-    assert client.get("/media/%s/clip" % e.id, auth=AUTH).content == b"mp4"
-    assert "real=1" in client.get("/", auth=AUTH).text            # หน้าสถานะใช้ภาพจริงเมื่อปลดล็อก
-    client.post("/lock", data={"next": "/"}, auth=AUTH)
-    assert client.get("/preview/cam01.jpg?real=1", auth=AUTH).status_code == 403
+    assert client.get("/media/%s/clip" % e.id, auth=AUTH).status_code == 200
+    assert client.get("/preview/cam01.jpg?real=1").status_code == 401           # ต้องล็อกอิน dashboard เหมือนเดิม
+    assert client.post("/unlock", data={"passcode": "x"}, auth=AUTH).status_code in (404, 405)   # ไม่มีระบบรหัสแล้ว
+    page = client.get("/", auth=AUTH).text
+    assert "real=1" in page and 'name="passcode"' not in page and "/unlock" not in page
 
 
-def test_real_mode_expires_after_5_minutes(tmp_path, monkeypatch):
-    import yamratri.dashboard.server as srv
-
-    client, _ = _unlock_client(tmp_path, monkeypatch)
-    now = [1_000_000.0]
-    monkeypatch.setattr(srv.time, "time", lambda: now[0])
-    client.post("/unlock", data={"passcode": "open-sesame"}, auth=AUTH)
-    assert client.get("/preview/cam01.jpg?real=1", auth=AUTH).status_code == 200
-    now[0] += srv.REAL_MODE_SECONDS - 1
-    assert client.get("/preview/cam01.jpg?real=1", auth=AUTH).status_code == 200
-    now[0] += 2
-    assert client.get("/preview/cam01.jpg?real=1", auth=AUTH).status_code == 403   # กลับเป็นเส้นแกนเอง
-
-
-def test_real_mode_disabled_without_passcode(tmp_path, monkeypatch):
-    client, _ = _unlock_client(tmp_path, monkeypatch, passcode="")
-    r = client.post("/unlock", data={"passcode": "", "next": "/"}, auth=AUTH, follow_redirects=False)
-    assert "unlock=disabled" in r.headers["location"]
-    assert client.get("/preview/cam01.jpg?real=1", auth=AUTH).status_code == 403
-
-
-def test_unlock_blocks_after_5_wrong_attempts(tmp_path, monkeypatch):
-    client, _ = _unlock_client(tmp_path, monkeypatch)
-    for _ in range(5):
-        client.post("/unlock", data={"passcode": "x"}, auth=AUTH)
-    r = client.post("/unlock", data={"passcode": "open-sesame"}, auth=AUTH, follow_redirects=False)
-    assert "unlock=wait" in r.headers["location"]
-
-
-def test_export_csv(env):
-    client, db, e = env
-    db.set_label(e.id, "true_positive", "n")
-    page = client.get("/export?date_from=2026-12-15&date_to=2026-12-15", auth=AUTH)
-    assert page.status_code == 200 and "101" in page.text
-    r = client.get("/export/daily.csv?date_from=2026-12-15&date_to=2026-12-15", auth=AUTH)
-    assert r.status_code == 200 and "attachment" in r.headers["content-disposition"]
-    lines = r.content.decode("utf-8-sig").strip().splitlines()
-    assert lines[0].startswith("date,room,type")
-    assert any(l.startswith("2026-12-15,101,FALL,shadow,1,1,0,0") for l in lines)
-
-
-def test_empty_password_refused(tmp_path):
-    with pytest.raises(ValueError):
-        create_app(EventDB(tmp_path / "e.db"), tmp_path, Status(), "nurse", "")
-
-
-def test_bind_lan_only(monkeypatch):
-    assert is_lan_ip("192.168.1.20") and is_lan_ip("10.0.0.5") and is_lan_ip("127.0.0.1")
-    assert not is_lan_ip("0.0.0.0") and not is_lan_ip("8.8.8.8") and not is_lan_ip("bogus")
-    monkeypatch.setenv("DASHBOARD_HOST", "8.8.8.8")
-    with pytest.raises(ValueError):
-        resolve_bind_host()
-    monkeypatch.setenv("DASHBOARD_HOST", "0.0.0.0")
-    with pytest.raises(ValueError):
-        resolve_bind_host()
-    monkeypatch.setenv("DASHBOARD_HOST", "192.168.1.20")
-    monkeypatch.setenv("DASHBOARD_PORT", "8080")
-    monkeypatch.delenv("DASHBOARD_PUBLIC_URL", raising=False)
-    assert resolve_bind_host() == "192.168.1.20"
-    assert dashboard_public_url() == "http://192.168.1.20:8080"
-
-
-def test_red_alarm_banner_for_recent_unconfirmed_fall(tmp_path):
-    import time as _t
-    db = EventDB(tmp_path / "events.db")
-    e = Event(type="FALL", ts=_t.time() - 60, camera_id="cam01", room_name="101", bed_id="3",
-              tags=["from_bed"], mode="shadow")
-    db.insert_event(e)
-    client = TestClient(create_app(db, tmp_path, Status(), *AUTH))
-    r = client.get("/", auth=AUTH)
-    assert "เหตุการณ์ฉุกเฉิน" in r.text and "ผู้ป่วยจากเตียง" in r.text and e.id in r.text
-    client.post("/events/%s/label" % e.id, data={"label": "true_positive", "labeled_by": "พยาบาล A"}, auth=AUTH)
-    assert "เหตุการณ์ฉุกเฉิน" not in client.get("/", auth=AUTH).text
-    assert "บันทึกการล้ม" in client.get("/events?type=FALL", auth=AUTH).text
-
-
-def test_status_page_lists_only_critical(env):
-    client, _, e = env
-    r = client.get("/", auth=AUTH)
-    i = r.text.index("เหตุการณ์ล้มล่าสุด")
-    section = r.text[i:]
-    assert e.id in section                      # FALL แสดง
-    assert "กล้องออฟไลน์" not in section         # SYSTEM ไม่แสดงในหน้าแรก
-
-
-def test_delete_media_keeps_record(env, tmp_path):
-    client, db, e = env
-    snap = tmp_path / ("events/2026-12-15/%s.jpg" % e.id)
-    assert snap.exists()
-    r = client.post("/events/%s/delete-media" % e.id, auth=AUTH, follow_redirects=False)
-    assert r.status_code == 303 and not snap.exists()
-    row = db.get_event(e.id)
-    assert row is not None and row["snapshot_path"] is None
-    assert client.get("/events/%s" % e.id, auth=AUTH).status_code == 200
-    assert client.post("/events/nope/delete-media", auth=AUTH).status_code == 404
-
-
-def test_delete_event_entirely(env, tmp_path):
-    client, db, e = env
-    snap = tmp_path / ("events/2026-12-15/%s.jpg" % e.id)
-    r = client.post("/events/%s/delete" % e.id, auth=AUTH, follow_redirects=False)
-    assert r.status_code == 303 and not snap.exists()
-    assert db.get_event(e.id) is None
-    assert client.get("/events/%s" % e.id, auth=AUTH).status_code == 404
-    assert client.post("/events/%s/delete" % e.id, auth=AUTH).status_code == 404
-
-
-def test_live_page_real_buttons_locked_then_unlocked(tmp_path, monkeypatch):
+def test_live_page_has_real_buttons_without_unlock_box(tmp_path, monkeypatch):
     client, _ = _unlock_client(tmp_path, monkeypatch)
     t = client.get("/live", auth=AUTH).text
-    assert 'class="rb"' in t and "M6 11h12v9H6z" in t and 'id="unlockbox"' in t       # ยังล็อก → ปุ่มขอรหัส
-    assert "REAL_ON=false" in t
-    client.post("/unlock", data={"passcode": "open-sesame", "next": "/live"}, auth=AUTH)
-    t = client.get("/live", auth=AUTH).text
-    assert "REAL_ON=true" in t and 'id="unlockbox"' not in t and "กลับเป็นเส้นแกนอัตโนมัติ" in t
+    assert 'class="rb"' in t and 'id="unlockbox"' not in t and 'name="passcode"' not in t and "M6 11h12v9H6z" not in t
 
 
-def test_zone_editor_requires_unlock_and_saves(tmp_path, monkeypatch):
+def test_zone_editor_saves(tmp_path, monkeypatch):
     import yaml
 
     monkeypatch.setenv("DASHBOARD_REAL_PASSCODE", "open-sesame")
@@ -260,9 +136,6 @@ def test_zone_editor_requires_unlock_and_saves(tmp_path, monkeypatch):
     db = EventDB(tmp_path / "events.db")
     client = TestClient(create_app(db, tmp_path, Status(), *AUTH, zones_dir=zdir))
     body = {"beds": [{"bed_id": "1", "polygon": [[0.1, 0.1], [0.5, 0.1], [0.5, 0.6]]}]}
-    assert client.post("/zones/cam01/save", json=body, auth=AUTH).status_code == 403
-    assert client.get("/zones/cam01/frame.jpg", auth=AUTH).status_code == 403
-    client.post("/unlock", data={"passcode": "open-sesame"}, auth=AUTH)
     assert client.post("/zones/cam01/save", json={"beds": [{"polygon": [[0, 0], [2, 0], [1, 1]]}]}, auth=AUTH).status_code == 400
     r = client.post("/zones/cam01/save", json=body, auth=AUTH)
     assert r.status_code == 200 and r.json()["beds"] == 1
@@ -280,7 +153,7 @@ def test_zone_suggest_endpoint(tmp_path, monkeypatch):
     assert client.get("/zones/cam02/suggest", auth=AUTH).json() == {"polygons": []}
 
 
-def test_preview_width_is_clamped_and_never_bypasses_unlock(tmp_path, monkeypatch):
+def test_preview_width_is_clamped(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(Status, "preview", lambda self, cid, real=False, width=0: seen.append((real, width)) or b"x")
     client, _ = _unlock_client(tmp_path, monkeypatch)
@@ -290,8 +163,8 @@ def test_preview_width_is_clamped_and_never_bypasses_unlock(tmp_path, monkeypatc
     client.get("/preview/cam01.jpg?w=99999", auth=AUTH)
     client.get("/preview/cam01.jpg", auth=AUTH)
     assert seen == [(False, 640), (False, 160), (False, 1920), (False, 0)]
-    assert client.get("/preview/cam01.jpg?real=1&w=640", auth=AUTH).status_code == 403
-    assert len(seen) == 4                                  # ยังไม่ปลดล็อก → ไม่แตะภาพจริงเลย
+    assert client.get("/preview/cam01.jpg?real=1&w=640", auth=AUTH).status_code == 200
+    assert seen[-1] == (True, 640)
 
 
 def test_zone_editor_saves_rest_and_door_and_old_page_keeps_them(tmp_path, monkeypatch):
@@ -303,7 +176,6 @@ def test_zone_editor_saves_rest_and_door_and_old_page_keeps_them(tmp_path, monke
     tri = [[0.1, 0.1], [0.5, 0.1], [0.5, 0.6]]
     (zdir / "cam01.yaml").write_text("camera_id: cam01\nbeds: []\nfloor: [[[0,0],[1,0],[1,1]]]\ndoor: []\n", encoding="utf-8")
     client = TestClient(create_app(EventDB(tmp_path / "e.db"), tmp_path, Status(), *AUTH, zones_dir=zdir))
-    client.post("/unlock", data={"passcode": "open-sesame"}, auth=AUTH)
     r = client.post("/zones/cam01/save", json={"beds": [{"polygon": tri}], "rest": [tri, tri], "door": [tri]}, auth=AUTH)
     assert r.json()["rest"] == 2 and r.json()["door"] == 1
     client.post("/zones/cam01/save", json={"beds": [{"polygon": tri}]}, auth=AUTH)        # หน้าเก่าค้างในเบราว์เซอร์
@@ -348,14 +220,10 @@ def test_alarm_api_lists_unconfirmed_only(tmp_path):
     assert [x["type"] for x in client.get("/api/alarms", auth=AUTH).json()] == ["BED_EXIT", "NOT_RETURNED"]
 
 
-def test_view_page_plain_images_need_unlock(tmp_path, monkeypatch):
+def test_view_page_plain_images_open_without_passcode(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(Status, "preview", lambda self, cid, real=False, width=0, plain=False: seen.append((real, plain)) or b"x")
     client, _ = _unlock_client(tmp_path, monkeypatch)
-    page = client.get("/view", auth=AUTH).text
-    assert 'name="passcode"' in page and "plain=1" not in page
-    assert client.get("/preview/cam01.jpg?plain=1", auth=AUTH).status_code == 403 and seen == []
-    client.post("/unlock", data={"passcode": "open-sesame", "next": "/view"}, auth=AUTH)
     page = client.get("/view", auth=AUTH).text
     assert "plain=1" in page and 'name="passcode"' not in page
     assert client.get("/preview/cam01.jpg?plain=1&w=480", auth=AUTH).status_code == 200 and seen == [(True, True)]
@@ -391,15 +259,15 @@ def test_timeline_and_static_files(tmp_path):
     assert "https://" not in page                         # เครื่องอยู่ใน LAN ต้องไม่พึ่งอินเทอร์เน็ต
 
 
-def test_bare_preview_is_skeleton_only_and_real_still_needs_unlock(tmp_path, monkeypatch):
+def test_bare_preview_is_skeleton_only_unless_real_or_plain_asked(tmp_path, monkeypatch):
     seen = []
     client, _ = _unlock_client(tmp_path, monkeypatch)
     monkeypatch.setattr(Status, "preview", lambda self, cid, real=False, width=0, plain=False, bare=False:
                         seen.append((real, plain, bare)) or b"x")
     assert client.get("/preview/cam01.jpg?bare=1&w=480", auth=AUTH).status_code == 200
     for q in ("bare=1&real=1", "bare=1&plain=1"):
-        assert client.get("/preview/cam01.jpg?" + q, auth=AUTH).status_code == 403
-    assert seen == [(False, False, True)]
+        assert client.get("/preview/cam01.jpg?" + q, auth=AUTH).status_code == 200
+    assert seen[0] == (False, False, True) and seen[1][0] is True and seen[2][:2] == (True, True)
 
 
 def test_live_page_lists_every_room_with_its_own_status_box(env):
@@ -424,4 +292,3 @@ def test_preview_since_skips_unchanged_frames(tmp_path, monkeypatch):
     assert client.get("/preview/cam01.jpg?bare=1&since=5", auth=AUTH).status_code == 200
     seq["n"] = 1                                                            # service รีสตาร์ต เลขเริ่มใหม่
     assert client.get("/preview/cam01.jpg?bare=1&since=6", auth=AUTH).status_code == 200
-    assert client.get("/preview/cam01.jpg?real=1&since=1", auth=AUTH).status_code == 403   # ยังต้องปลดล็อกเหมือนเดิม

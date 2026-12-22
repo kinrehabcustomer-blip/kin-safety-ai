@@ -35,7 +35,6 @@ log = logging.getLogger(__name__)
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 STATIC_DIR = Path(__file__).parent / "static"            # css + ฟอนต์ (ไม่มีข้อมูลผู้ป่วย — ไม่ต้อง login)
-REAL_MODE_SECONDS = 300      # โหมดภาพจริงกลับเป็นเส้นแกนเองหลังเท่านี้
 
 
 SEV_TH = {"CRITICAL": "ฉุกเฉิน", "WARNING": "ควรไปดู", "SYSTEM": "ระบบ"}
@@ -188,19 +187,9 @@ def create_app(
     security = HTTPBasic(realm="YamRatri")
     data_root = Path(data_dir).resolve()
 
-    # ---- โหมดภาพจริง: ปิดเป็นค่าเริ่มต้น · ต้องใส่รหัสเฉพาะผู้มีสิทธิ์ · กลับเป็นเส้นแกนเองใน REAL_MODE_SECONDS
-    real_passcode = (os.environ.get("DASHBOARD_REAL_PASSCODE") or "").strip()
-    unlocked: Dict[str, float] = {}          # token → เวลาหมดอายุ
-    fail = {"n": 0, "until": 0.0}
-
-    def real_left(request: Request) -> float:
-        now = time.time()
-        for k in [k for k, v in unlocked.items() if v <= now]:
-            unlocked.pop(k, None)
-        return max(0.0, unlocked.get(request.cookies.get("yr_real", ""), 0.0) - now)
-
+    # ---- ภาพจริง: ไม่มีรหัสผู้มีสิทธิ์แล้ว — ใครล็อกอิน dashboard (user/password) ได้ก็ดูภาพจริงได้
     def real_ok(request: Request) -> bool:
-        return bool(real_passcode) and real_left(request) > 0
+        return True
 
     def auth(creds: HTTPBasicCredentials = Depends(security)) -> str:
         ok_user = secrets.compare_digest(creds.username.encode(), user.encode())
@@ -211,11 +200,8 @@ def create_app(
 
     def render(request: Request, name: str, **ctx: Any) -> HTMLResponse:
         ctx.setdefault("mode", status.snapshot().get("mode", "?"))
-        ctx.setdefault("real_enabled", bool(real_passcode))
-        ctx.setdefault("real_on", real_ok(request))
-        ctx.setdefault("real_left_min", int(real_left(request) // 60) + 1 if real_ok(request) else 0)
-        ctx.setdefault("real_left_s", int(real_left(request)) if real_ok(request) else 0)
-        ctx.setdefault("unlock_err", request.query_params.get("unlock") or "")
+        ctx.setdefault("real_enabled", True)
+        ctx.setdefault("real_on", True)
         try:
             return templates.TemplateResponse(request, name, ctx)
         except TypeError:  # starlette เก่า
@@ -247,39 +233,6 @@ def create_app(
         n = sum(1 for e in rows if SEVERITY.get(e["type"]) != "SYSTEM")
         return render(request, "status.html", snap=snap, recent=recent, today=today, now=now, active=active,
                       kpi=build_kpi(snap, n), timeline=build_timeline(rows, now))
-
-    @app.post("/unlock")
-    def unlock(request: Request, passcode: str = Form(""), next: str = Form("/"),  # noqa: A002
-               user_name: str = Depends(auth)):
-        dest = next if (next.startswith("/") and not next.startswith("//")) else "/"
-        sep = "&" if "?" in dest else "?"
-        now = time.time()
-        if not real_passcode:
-            return RedirectResponse(dest + sep + "unlock=disabled", status_code=303)
-        if now < fail["until"]:
-            return RedirectResponse(dest + sep + "unlock=wait", status_code=303)
-        if not secrets.compare_digest(passcode.encode(), real_passcode.encode()):
-            fail["n"] += 1
-            if fail["n"] >= 5:
-                fail["n"], fail["until"] = 0, now + 60
-            log.warning("REAL-IMAGE MODE: wrong passcode by %s", user_name)
-            return RedirectResponse(dest + sep + "unlock=bad", status_code=303)
-        fail["n"] = 0
-        token = secrets.token_urlsafe(24)
-        unlocked[token] = now + REAL_MODE_SECONDS
-        log.warning("REAL-IMAGE MODE unlocked by %s for %d s", user_name, REAL_MODE_SECONDS)
-        resp = RedirectResponse(dest, status_code=303)
-        resp.set_cookie("yr_real", token, max_age=REAL_MODE_SECONDS, httponly=True, samesite="strict")
-        return resp
-
-    @app.post("/lock")
-    def lock(request: Request, next: str = Form("/"), user_name: str = Depends(auth)):  # noqa: A002
-        unlocked.pop(request.cookies.get("yr_real", ""), None)
-        log.info("REAL-IMAGE MODE locked by %s", user_name)
-        dest = next if (next.startswith("/") and not next.startswith("//")) else "/"
-        resp = RedirectResponse(dest, status_code=303)
-        resp.delete_cookie("yr_real")
-        return resp
 
     # ---------------- วาดกรอบเตียงใหม่ (ต้องปลดล็อกภาพจริง — ภาพจริงแสดงที่เบราว์เซอร์ผู้ใช้เท่านั้น)
     zdir = Path(zones_dir) if zones_dir else CONFIG_DIR / "zones"
