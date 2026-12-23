@@ -26,7 +26,7 @@ from .capture import CameraCapture, FileSource
 from .config import (DATA_DIR, PROJECT_ROOT, Section, Zones, get_mode, load_cameras, load_env, load_rules,
                      load_room_names, load_zones, mask_url, parse_hhmm)
 from .db import EventDB
-from .health import Periodic, Watchdog, make_tegrastats_logger, sd_notify, setup_logging
+from .health import Periodic, Watchdog, make_memory_logger, make_tegrastats_logger, sd_notify, setup_logging
 from .pipeline import CameraPipeline, Estimator
 from .recorder import Recorder
 from .types import Event
@@ -176,6 +176,7 @@ def run_live(args: argparse.Namespace, rules: Section) -> int:
         Periodic("heartbeat", float(health.heartbeat_seconds), lambda: _heartbeat(board, db),
                  first_delay=float(health.heartbeat_seconds)),
         Periodic("tegrastats", float(health.tegrastats_minutes) * 60, make_tegrastats_logger(), first_delay=30),
+        Periodic("memory", 60.0, make_memory_logger(), first_delay=45),
         Periodic("cleanup", float(rec_cfg.cleanup_interval_minutes) * 60, recorder.cleanup, first_delay=60),
     ]
     for t in tasks:

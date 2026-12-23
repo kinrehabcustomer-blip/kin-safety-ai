@@ -10,7 +10,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from .config import SecretMaskFilter
 
@@ -149,5 +149,75 @@ def make_tegrastats_logger() -> Callable[[], None]:
         elif not state["warned"]:
             log.info("tegrastats not available (not a Jetson?) — skipping GPU/temperature logging")
             state["warned"] = True
+
+    return _log
+
+
+# ---------------------------------------------------------------- ใครกินหน่วยความจำ
+
+def _proc_label(d: Path, name: str) -> str:
+    """ชื่อโปรแกรม · python/node ต่อท้ายชื่อสคริปต์ (ไม่เอา argument อื่น กันรหัสผ่านหลุดลง log)."""
+    if not name.startswith(("python", "node")):
+        return name
+    try:
+        args = (d / "cmdline").read_bytes().decode("utf-8", "replace").split("\0")[1:]
+    except OSError:
+        return name
+    for i, a in enumerate(args):
+        if a == "-m" and i + 1 < len(args):
+            return "%s %s" % (name, args[i + 1][:40])
+        if a.endswith((".py", ".js", ".mjs", ".cjs")):
+            return "%s %s" % (name, os.path.basename(a)[:40])
+    return name
+
+
+def memory_report(proc: Path = Path("/proc"), top: int = 6, me: Optional[int] = None) -> Optional[Tuple[int, str]]:
+    """(หน่วยความจำว่าง MB, ข้อความสรุปโปรแกรมที่ใช้มากสุด) · None = ไม่ใช่ Linux."""
+    me = os.getpid() if me is None else me
+    try:
+        info = dict(line.split(":", 1) for line in (proc / "meminfo").read_text().splitlines() if ":" in line)
+        mb = {k: int(info[k].split()[0]) // 1024 for k in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree")}
+    except (OSError, KeyError, ValueError, IndexError):
+        return None
+    used: Dict[str, List[int]] = {}
+    for d in proc.iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            st = dict(line.split(":", 1) for line in (d / "status").read_text(errors="replace").splitlines() if ":" in line)
+            kb = [int(st.get(k, "0").split()[0]) for k in ("VmRSS", "VmSwap")]
+        except (OSError, ValueError, IndexError):
+            continue                                    # โปรเซสจบไปแล้ว
+        if not any(kb):
+            continue
+        label = "ยามราตรี" if int(d.name) == me else _proc_label(d, st.get("Name", "?").strip())
+        u = used.setdefault(label, [0, 0, 0])
+        u[0] += kb[0]
+        u[1] += kb[1]
+        u[2] += 1
+    rows = sorted(used.items(), key=lambda kv: kv[1][0] + kv[1][1], reverse=True)[:top]
+    parts = ["%s %d+%dMB%s" % (k, v[0] // 1024, v[1] // 1024, " (%d ตัว)" % v[2] if v[2] > 1 else "") for k, v in rows]
+    text = "ว่าง %d/%dMB swap %d/%dMB · RAM+swap: %s" % (
+        mb["MemAvailable"], mb["MemTotal"], mb["SwapTotal"] - mb["SwapFree"], mb["SwapTotal"], " · ".join(parts))
+    return mb["MemAvailable"], text
+
+
+def make_memory_logger(every: float = 600.0, low_mb: int = 1024) -> Callable[[], None]:
+    """จดทุก 10 นาที · ถ้าหน่วยความจำว่างต่ำกว่า low_mb จดทุกรอบที่ถูกเรียก."""
+    state = {"last": 0.0}
+
+    def _log() -> None:
+        r = memory_report()
+        if r is None:
+            return
+        free, text = r
+        now = time.monotonic()
+        if free < low_mb:
+            log.warning("memory low: %s", text)
+        elif state["last"] and now - state["last"] < every:
+            return
+        else:
+            log.info("memory: %s", text)
+        state["last"] = now
 
     return _log
