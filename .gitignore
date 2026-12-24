@@ -26,3 +26,6 @@ tests/videos/*
 .env.*
 !.env.example
 sounds/*.wav.tmp
+
+# โมเดลที่เรียนจากข้อมูลของศูนย์
+config/lying_model.json

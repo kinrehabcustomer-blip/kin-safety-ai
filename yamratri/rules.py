@@ -20,8 +20,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, time as dtime
 from typing import Callable, Deque, Dict, List, Optional, Tuple
 
-from .config import Bed, Section, Zones, parse_hhmm
+from .config import CONFIG_DIR, Bed, Section, Zones, parse_hhmm
 from .geometry import point_in_polygon, signed_distance, torso_angle_from_vertical
+from .lying_model import features, load_model
 from .types import (
     KP_L_ANKLE, KP_L_KNEE, KP_R_ANKLE, KP_R_KNEE, Detection, Event,
 )
@@ -104,6 +105,9 @@ class TrackState:
     risk_clear_since: Optional[float] = None
     limb_prev: Optional[List[Point]] = None
     limb_motion: Deque[Tuple[float, float]] = field(default_factory=deque)  # ts, ระยะขยับ/ขนาดตัว
+    # นอนนิ่งนอกเตียง (โมเดลแยกนอน/ยืน)
+    down_hist: Deque[tuple] = field(default_factory=deque)        # ts, cx, cy, คะแนนนอน (None = เห็นตัวไม่พอ)
+    down_done: bool = False
 
     def assisted(self, ts: float) -> bool:
         return ts <= self.assisted_until
@@ -152,6 +156,8 @@ class RulesEngine:
         self._last_emit: Dict[str, float] = {}
         self._now: float = 0.0
         self._prev_ts: Optional[float] = None
+        lm = rules.get("lying_model") or {}
+        self.lying_model = load_model(str(CONFIG_DIR / str(lm.get("file", "lying_model.json")))) if lm.get("enabled") else None
         self._steady_since: Optional[float] = None   # เห็นภาพต่อเนื่องตั้งแต่เมื่อไร (กล้องหลุดแล้วกลับมา = เริ่มใหม่)
 
     # ---------------- public
@@ -259,7 +265,8 @@ class RulesEngine:
             if ev:
                 events.append(ev)
             if is_visible:
-                events.extend(self._check_fall(ts, t, visible))
+                falls = self._check_fall(ts, t, visible)
+                events.extend(falls or self._check_lying_model(ts, t, visible))
                 ev = self._check_edge_risk(ts, t)
                 if ev:
                     events.append(ev)
@@ -702,6 +709,41 @@ class RulesEngine:
                 events.append(self._fall_event(t.fallen, ts, t, n_crit, others, repeat=True, calm_assist=calm_assist))
         return events
 
+    # ---------------- C2. นอนนิ่งนอกเตียงแต่ตัวตั้งในภาพ (กฎมุมลำตัวแยกจากคนยืนไม่ออก)
+    def _check_lying_model(self, ts: float, t: TrackState, visible: List[TrackState]) -> List[Event]:
+        c = self.r.get("lying_model") or {}
+        det = t.det
+        if self.lying_model is None or det is None or not self.beds:
+            return []
+        own = min(self.beds.values(), key=lambda b: signed_distance(t.hip, b.bed.polygon)).bed.polygon
+        if (signed_distance(t.hip, own) <= 0 or self._bed_overlap(det, own) >= 0.5
+                or any(point_in_polygon(t.hip, p) for p in self.zones.rest)):
+            t.down_hist.clear()
+            t.down_done = False
+            return []
+        if t.down_done or t.fallen is not None or t.fall_check_since is not None:
+            return []
+        hold = float(c.get("hold_seconds", 8))
+        f = features(det, float(self.r.tracking.keypoint_conf))
+        t.down_hist.append((ts, (det.bbox[0] + det.bbox[2]) / 2.0, (det.bbox[1] + det.bbox[3]) / 2.0,
+                            self.lying_model.score(f) if f else None))
+        while t.down_hist and ts - t.down_hist[0][0] > hold + 0.6:
+            t.down_hist.popleft()
+        h = t.down_hist
+        got = [x[3] for x in h if x[3] is not None]
+        if len(h) < 4 or ts - h[0][0] < hold * 0.85 or len(got) < 0.7 * len(h):
+            return []
+        move = max(max(x[1] for x in h) - min(x[1] for x in h), max(x[2] for x in h) - min(x[2] for x in h))
+        score = sum(got) / len(got)
+        if move > float(c.get("max_move", 0.15)) * max(det.bbox_w, det.bbox_h) or score < float(c.get("min_score", 0.9)):
+            return []
+        t.down_done = True
+        log.info("[%s] track %s lying outside bed? score=%.2f — recorded without alert", self.camera_id, t.track_id, score)
+        e = self._fall_event("FALL", ts, t, sum(t.criteria), self._others_present(t, visible), repeat=False, extra="unsure")
+        e.tags.insert(1, "lying_model")
+        e.confidence = round(score, 3)
+        return [e]
+
     def _lost_while_checking(self, ts: float, visible: List[TrackState]) -> List[Event]:
         """กำลังตรวจซ้ำแล้วตัวหายจากภาพ: คนที่เห็นมาก่อนหรือเพิ่งตกเร็ว → แจ้ง · กรอบที่โผล่แวบเดียว → บันทึกอย่างเดียว."""
         events: List[Event] = []
@@ -819,6 +861,9 @@ class RulesEngine:
         if "unsure" in e.tags:
             key += ":unsure"                 # เหตุที่ไม่ส่งเสียงต้องไม่ไปกลืนการล้มจริงที่ตามมา
         wait = float(self.r.alert.cooldown_seconds)
+        if "lying_model" in e.tags:
+            key += ":lying"
+            wait = max(wait, 300.0)
         if "brief" in e.tags:
             key += ":brief"                  # บันทึกท่าชั่วครู่: กล้องละไม่เกิน 1 รายการต่อ 5 นาที กันรายการท่วมหน้าเว็บ
             wait = max(wait, 300.0)
